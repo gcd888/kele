@@ -1,0 +1,43 @@
+{
+	"dramas": [
+		{
+			"key": "qingguoduanju_qjs",
+			"name": "🍐青果短剧",
+			"type": 3,
+			"api": "./lib/qingguoduanju/qingguoduanju.js",
+			"searchable": 1,
+			"quickSearch": 0,
+			"filterable": 1,
+			"changeable": 1,
+			"playerType": 2,
+			"timeout": 45,
+			"style": "drama"
+		},
+		{
+			"key": "xihongshiduanju_qjs",
+			"name": "🍅西红柿短剧",
+			"type": 3,
+			"api": "./lib/xihongshiduanju/xihongshiduanju.js",
+			"searchable": 1,
+			"quickSearch": 0,
+			"filterable": 0,
+			"changeable": 1,
+			"playerType": 2,
+			"timeout": 45,
+			"style": "drama"
+		},
+		{
+			"key": "haimajuchang_qjs",
+			"name": "🐴海马短剧",
+			"type": 3,
+			"api": "./lib/haimajuchang/haimajuchang.js",
+			"searchable": 1,
+			"quickSearch": 0,
+			"filterable": 1,
+			"changeable": 1,
+			"playerType": 2,
+			"timeout": 45,
+			"style": "drama"
+		}
+	]
+}

@@ -45,3 +45,8 @@ src/ysc/diy/短剧狗/json/tokenm.json
 
 # ---- js 编译混淆依赖锁与临时产物 ----
 src/main/js/**/*.plain.tmp
+
+# ---- guoju QuickJS 构建：自包含混淆器依赖随 git 提交（main 目录废弃后仍可构建） ----
+# 全局 node_modules/ 已忽略；此处对 guoju 专用 vendor 做白名单例外
+!src/guoju/code/_obf/vendor/node_modules/
+!src/guoju/code/_obf/vendor/node_modules/**

@@ -1,0 +1,12 @@
+{
+  "storeHouse": [
+    {
+      "sourceName": "🏅可乐定制仓库🏅",
+      "sourceUrl": "https://gcd888.github.io/kele/src/guoju/diy/kelediy.json"
+    },
+    {
+      "sourceName": "👨🏻‍💻️可乐本地仓库👨🏻‍💻",
+      "sourceUrl": "clan://localhost/guoju/kelelocal.txt"
+    }
+  ]
+}
