@@ -7,14 +7,14 @@ build.py — 果果短剧 QuickJS 版构建脚本（源码 code/ → Pages 部�
     python build.py --no-obf     # 跳过混淆（明文产物，调试用）
 
 工作流（改完 code/ 源码后只需跑本脚本，再提交 git 即可）：
-    code/<源>/*.js  --[混淆]-->  diy/lib/<源>/       （主脚本 + 自研辅助混淆，lib 依赖原样）
-    接口 JSON        --[生成]-->  diy/果果短剧-quickjs.json  （api=./lib/<源>/xxx.js）
+    code/<源>/*.js  --[混淆]-->  diy/可乐短剧/lib/<源>/   （主脚本+自研辅助混淆，lib 依赖原样）
+    接口 JSON        --[生成]-->  diy/可乐短剧/keledram.json （api=./lib/<源>/xxx.js）
 
 部署入口链（GitHub Pages 自动发布，无需改）：
     https://gcd888.github.io/kele/src/guoju/kele.json
       -> diy/kelediy.json
-      -> diy/果果短剧-quickjs.json
-      -> diy/lib/<源>/xxx.js
+      -> diy/可乐短剧/keledram.json
+      -> diy/可乐短剧/lib/<源>/xxx.js
 
 混淆器：code/_obf/vendor/（自包含，随 git 提交，不依赖即将废弃的 src/main）：
        obf.mjs（javascript-obfuscator 5.x，配置针对 QuickJS/ESM 兼容：
@@ -33,9 +33,11 @@ import sys
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CODE_DIR = os.path.join(_SCRIPT_DIR, "code")
 DIY_DIR = os.path.join(_SCRIPT_DIR, "diy")
-OUT_LIB = os.path.join(DIY_DIR, "lib")
+REPO_DIR = os.path.join(DIY_DIR, "可乐短剧")            # 短剧子仓（ysc 式 diy/<子仓>/ 布局）
+OUT_LIB = os.path.join(REPO_DIR, "lib")                  # 混淆产物 diy/可乐短剧/lib/<源>/
 OBF_MJS = os.path.join(CODE_DIR, "_obf", "vendor", "obf.mjs")
-IFACE_JSON = os.path.join(DIY_DIR, "果果短剧-quickjs.json")
+IFACE_JSON = os.path.join(REPO_DIR, "keledram.json")     # 接口配置 diy/可乐短剧/keledram.json
+REPO_JSON = os.path.join(DIY_DIR, "kelediy.json")        # 仓库列表 diy/kelediy.json
 
 # 源定义：src=源码目录名（code 下），out=产物目录名（diy/lib 下，英文对齐 ysc/build.py）
 # main=入口脚本；obf=需混淆的自研文件（相对源目录）；plain=原样复制的依赖（相对源目录）
@@ -133,7 +135,7 @@ def build(no_obf=False):
         if not os.path.isfile(main_dst):
             fail("产物入口脚本缺失: " + main_dst)
 
-        print("[构建] diy/lib/%s/  混淆=%d  依赖=%d  入口=%s" % (
+        print("[构建] diy/可乐短剧/lib/%s/  混淆=%d  依赖=%d  入口=%s" % (
             spec["out"], n_obf, len(spec["plain"]), spec["main"]))
 
         dramas.append({
@@ -145,14 +147,15 @@ def build(no_obf=False):
         })
 
     # 生成接口 JSON（UTF-8 / 缩进 tab / 保留中文）
+    os.makedirs(REPO_DIR, exist_ok=True)
     with open(IFACE_JSON, "w", encoding="utf-8") as f:
         json.dump({"dramas": dramas}, f, ensure_ascii=False, indent="\t")
         f.write("\n")
     print("[接口] 已生成 " + IFACE_JSON + " (" + str(len(dramas)) + " 源)")
 
     # 确保 kelediy.json 指向本接口（幂等校验，缺失则补）
-    repo = os.path.join(DIY_DIR, "kelediy.json")
-    repo_url = "https://gcd888.github.io/kele/src/guoju/diy/果果短剧-quickjs.json"
+    repo = REPO_JSON
+    repo_url = "https://gcd888.github.io/kele/src/guoju/diy/可乐短剧/keledram.json"
     want = {"urls": [{"url": repo_url, "name": "🍎果果短剧·QuickJS"}]}
     cur = None
     if os.path.isfile(repo):
