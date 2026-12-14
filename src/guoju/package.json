@@ -1,0 +1,9 @@
+{
+    "name": "kele-guoju-qjs",
+    "private": true,
+    "type": "module",
+    "description": "使 node 将 src/guoju 下 .js（含 diy/ 产物）按 ESM 加载：crypto-js/pako 等 UMD 依赖在 ESM 语境挂 globalThis（与壳 QuickJS 纯 ESM 语义一致）。node 仅用于桌面探针自测，壳端不读取此文件；Pages 发布无影响。",
+    "scripts": {
+        "probe:music": "node ../main/js/test/lx_newchain_probe.mjs"
+    }
+}
