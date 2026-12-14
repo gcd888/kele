@@ -46,11 +46,15 @@
  *
  * 与 Java 版的差异（记录为疑点/平台约束）：
  *  - 目录链路 MusicCore 为 4615 行六平台聚合实现，本文件移植结构与「可安全直译」
- *    的数据面子集：search 全六平台（ne/qq/kg/kw/mg/soda）、hot 榜（ne/qq/kw/soda，
- *    kg/mg 榜单端点未移植）、榜单目录（静态榜单表，kg/mg 动态榜单未移植）、
- *    歌单页/歌单 songs（仅 netease）、官方平台直链 stream/lyric（weapi/QRC/KRC
- *    未移植）——取流主链路 lx 脚本 + LuoxueApi 聚合兜底完整，官方链路仅作注释位；
- *  - homeContent filters（catsParallel 五平台并行分类聚合）未移植；
+ *    的数据面子集：search 全六平台（ne/qq/kg/kw/mg/soda）、hot 榜六平台
+ *    （2026-12-14 补齐 soda chart 三级回退链）、榜单目录五平台（2026-12-14 补齐
+ *    kg/mg 动态榜单 kgRankList/mgRankList）、五平台歌单列表页 + 分类筛选 +
+ *    歌单歌曲详情链（2026-12-14 从 MusicCore 全量移植：nePlaylistPage/kgV9 系/
+ *    qq musicu.fcg 系/kw wapi 系/mg bmw 系）、官方平台直链 stream/lyric
+ *    （weapi/QRC/KRC 未移植）——取流主链路 lx 脚本 + LuoxueApi 聚合兜底完整；
+ *  - homeContent：Tab 结构=热歌榜 + 五平台榜单(_rank) + 五平台歌单（Java「all」
+ *    形态本无 hot/rank Tab，2026-12-14 按用户需求扩展暴露）；filters=catsParallel
+ *    等价实现（Java 线程池并行，JS 同步宿主改顺序拉取 + 6s 短超时 + 进程缓存）；
  *  - 壳 req 无状态码：node 桩带 code 字段；壳内 statusCode 启发式
  *   （content 非空→200，空→0）；
  *  - ext 本地路径：node 走 fs 读源码 → (0,eval) 全局脚本求值（与 LxScript.eval
@@ -263,6 +267,52 @@ function pageDataEmpty(page) {
     });
 }
 
+/** 播放量格式化：>=1万 显示 N万。 */
+function playCountText(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return '';
+    if (v >= 10000) return Math.floor(v / 10000) + '万';
+    return String(v);
+}
+
+/** JSON 安全解析（失败返回 null）。 */
+function safeParse(text) {
+    try { return JSON.parse(text); } catch (e) { return null; }
+}
+
+/** 歌单列表页统一渲染：items 元素含 id/name/cover/remarks/content，vod_id={p}_playlist_{id}。 */
+function playlistEntriesPage(platform, items, page, more) {
+    try {
+        const list = [];
+        let i = 0;
+        for (const p of items || []) {
+            const id = String((p && p.id) || '').trim();
+            const name = String((p && p.name) || '').trim();
+            if (id === '' || name === '') continue;
+            list.push({
+                vod_id: platform + '_playlist_' + id,
+                vod_name: name,
+                vod_pic: (p.cover || ''),
+                vod_remarks: (p.remarks || ''),
+                vod_actor: platformName(platform),
+                vod_content: (p.content || ''),
+            });
+            i++;
+        }
+        log('categoryContent done tid=' + platform + ' pg=' + page + ' items=' + i);
+        return JSON.stringify({
+            list: list,
+            page: page,
+            pagecount: more ? page + 1 : page,
+            limit: Math.max((items || []).length, 1),
+            total: more ? -1 : i,
+        });
+    } catch (e) {
+        log('playlistEntriesPage FAIL p=' + platform + ' : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ 网易云（netease，MusicCore.java） ============================
 
 const NE_REFERER = 'http://music.163.com';
@@ -374,6 +424,83 @@ function nePlaylistMeta(playlistId) {
     }
 }
 
+/** 网易云歌单分类目录（失败回退内置常用分类）。 */
+function neCatlist() {
+    try {
+        const resp = getJson('https://music.163.com/api/playlist/catlist', neHeaders(), 6000);
+        const sub = resp.sub;
+        const out = [];
+        if (sub) {
+            for (const c of sub) {
+                if (!c) continue;
+                const name = (c.name || '').trim();
+                if (name !== '' && out.indexOf(name) < 0) out.push(name);
+            }
+        }
+        if (out.length > 0) return out;
+    } catch (e) {
+        log('neCatlist FAIL: ' + e);
+    }
+    return ['华语', '流行', '摇滚', '民谣', '电子', '说唱', '古风',
+        '轻音乐', '爵士', 'ACG', 'R&B/Soul', '欧美', '日语', '韩语', '粤语', '早晨', '夜晚', '学习'];
+}
+
+/** 网易云歌单列表（/api/playlist/list，cat 筛选 + 30/页分页，order=hot）。 */
+function nePlaylists(cat, page) {
+    const url = 'https://music.163.com/api/playlist/list?limit=30&order=hot&total=true'
+        + '&offset=' + ((page - 1) * 30)
+        + (cat === '全部' || cat === '' ? '' : '&cat=' + enc(cat));
+    const resp = getJson(url, neHeaders());
+    const arr = resp.playlists;
+    const out = [];
+    if (!arr) return out;
+    for (const p of arr) {
+        if (!p || !(p.id > 0)) continue;
+        out.push(p);
+    }
+    return out;
+}
+
+/** 网易云歌单列表页（cat/extend 筛选 + 分页）。 */
+function nePlaylistPage(pg, extend) {
+    try {
+        const cat = (extend && extend.cat != null && String(extend.cat).trim() !== '')
+            ? String(extend.cat).trim() : '全部';
+        const page = pageSafe(pg);
+        const pls = nePlaylists(cat, page);
+        const list = [];
+        let i = 0;
+        for (const p of pls) {
+            const id = String(p.id != null ? p.id : 0);
+            const name = (p.name || '').trim();
+            if (id === '' || id === '0' || name === '') continue;
+            let cover = p.coverImgUrl || '';
+            if (cover.indexOf('http://') === 0) cover = 'https://' + cover.substring(7);
+            list.push({
+                vod_id: 'netease_playlist_' + id,
+                vod_name: name,
+                vod_pic: cover,
+                vod_remarks: (p.trackCount != null ? p.trackCount : 0) + '首',
+                vod_actor: platformName('netease'),
+                vod_content: p.description != null && p.description !== '' ? p.description : (p.copywriter || ''),
+            });
+            i++;
+        }
+        const more = pls.length >= 30;
+        log('categoryContent done tid=netease cat=' + cat + ' pg=' + page + ' items=' + i);
+        return JSON.stringify({
+            list: list,
+            page: page,
+            pagecount: more ? page + 1 : page,
+            limit: 30,
+            total: more ? -1 : i,
+        });
+    } catch (e) {
+        log('nePlaylistPage FAIL : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ QQ 音乐（qq，MusicCore.java） ============================
 
 const QQ_REFERER = 'https://y.qq.com/';
@@ -462,6 +589,164 @@ function qqParseSongList(songList) {
     return out;
 }
 
+/** QQ musicu.fcg 通用 POST（wk_v15 网关参数 + data 编码；歌单列表/详情双通道共用）。 */
+function qqFcgPostData(dataObj, extraHeaders) {
+    const url = 'https://u.y.qq.com/cgi-bin/musicu.fcg?loginUin=0&hostUin=0&format=json'
+        + '&inCharset=utf-8&outCharset=utf-8&notice=0&platform=wk_v15.json&needNewCode=0&data=' + enc(JSON.stringify(dataObj));
+    return getJson(url, extraHeaders);
+}
+
+/** QQ 歌单歌曲（fcg_ucc_getcdinfo_byids_cp disstid；lx tx/songList getListDetail 蓝本，失败回退 aiDissInfo POST）。 */
+function qqPlaylistSongs(disstid) {
+    // lx getListDetail：new_format=1 + loginUin=0 + platform=yqq.json + Origin/Referer y.qq.com
+    const url = 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?'
+        + 'type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=' + enc(disstid)
+        + '&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0';
+    const hd = headers(['Referer', 'https://y.qq.com/n/yqq/playsquare/' + disstid + '.html',
+        'Origin', 'https://y.qq.com', 'User-Agent', WEB_UA]);
+    let songlist = null;
+    try {
+        const resp = getJson(url, hd);
+        const cdlist = resp.cdlist;
+        if (cdlist && cdlist.length > 0 && resp.code === 0 && resp.subcode === 0) {
+            songlist = cdlist[0] ? cdlist[0].songlist : null;
+        }
+    } catch (e) {
+        log('qqPlaylistSongs fcg FAIL id=' + disstid + ' : ' + e);
+    }
+    // 回退：lx getListDetail2（music.srfDissInfo.aiDissInfo.uniform_get_Dissinfo POST）
+    if (!songlist || songlist.length === 0) {
+        try {
+            const payload = {
+                comm: {
+                    cv: 4747474, ct: 24, format: 'json',
+                    inCharset: 'utf-8', outCharset: 'utf-8',
+                    platform: 'yqq.json', needNewCode: 1, uin: 0,
+                },
+                req_1: {
+                    module: 'music.srfDissInfo.aiDissInfo',
+                    method: 'uniform_get_Dissinfo',
+                    param: {
+                        disstid: parseInt(String(disstid).replace(/\D/g, ''), 10) || 0,
+                        userinfo: 1, tag: 1, orderlist: 1,
+                        song_begin: 0, song_num: 100000,
+                        onlysonglist: 0, enc_host_uin: '',
+                    },
+                },
+            };
+            const resp = postJson('https://u.y.qq.com/cgi-bin/musicu.fcg',
+                headers(['Referer', 'https://c.y.qq.com/', 'Content-Type', 'application/json']),
+                JSON.stringify(payload));
+            const req1 = resp.req_1;
+            const data = req1 ? req1.data : null;
+            if (req1 && req1.code === 0 && data) songlist = data.songlist;
+        } catch (e) {
+            log('qqPlaylistSongs aiDissInfo FAIL id=' + disstid + ' : ' + e);
+        }
+    }
+    return qqParseSongList(songlist);
+}
+
+/** QQ 歌单分类（musicu.fcg playlist.PlaylistAllCategoriesServer，lx getTag 蓝本；动态失败回退空=仅推荐）。 */
+function qqPlaylistCats() {
+    const out = [];
+    try {
+        const data = { tags: { method: 'get_all_categories', param: { qq: '' }, module: 'playlist.PlaylistAllCategoriesServer' } };
+        const resp = qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
+        const tags = resp.tags;
+        const tdata = tags ? tags.data : null;
+        const groups = tdata ? tdata.v_group : null;
+        if (!groups) return out;
+        for (let g = 0; g < groups.length && out.length < 40; g++) {
+            const grp = groups[g];
+            const items = grp ? grp.v_item : null;
+            if (!items) continue;
+            for (let i = 0; i < items.length && out.length < 40; i++) {
+                const t = items[i];
+                if (!t) continue;
+                const id = String(t.id != null ? t.id : '');
+                const name = (t.name || '').trim();
+                if (id !== '' && name !== '' && id !== '0') out.push([id, name]);
+            }
+        }
+    } catch (e) {
+        log('qqPlaylistCats FAIL : ' + e);
+    }
+    return out;
+}
+
+/** QQ 歌单列表抓取：分类空时回退推荐流（PlayListCategoryServer 实测间歇返回空，推荐流稳定）。 */
+function qqPlaylists(catId, page) {
+    let out = catId !== '' ? qqPlaylistsByModule(catId, page) : [];
+    if (out.length === 0) {
+        if (catId !== '') log('qqPlaylists category empty cat=' + catId + ' -> fallback recommend');
+        out = qqPlaylistsByModule('', page);
+    }
+    return out;
+}
+
+/** QQ 歌单列表（lx getList 蓝本）：catId 空=推荐流(PlaylistSquare.GetRecommendWhole)，非空=分类(PlayListCategoryServer)。 */
+function qqPlaylistsByModule(catId, page) {
+    const recommend = catId === '';
+    const playlist = {};
+    if (recommend) {
+        playlist.module = 'music.playlist.PlaylistSquare';
+        playlist.method = 'GetRecommendWhole';
+        playlist.param = { IsReqFeed: true, FeedReq: { From: (page - 1) * 30, Size: 30 } };
+    } else {
+        playlist.module = 'playlist.PlayListCategoryServer';
+        playlist.method = 'get_category_content';
+        playlist.param = { titleid: catId, caller: '0', category_id: catId, size: 30, page: page - 1, use_page: 1 };
+    }
+    const data = { comm: { cv: 1602, ct: 20 }, playlist: playlist };
+    const resp = qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
+    const pl = resp.playlist;
+    const pdata = pl ? pl.data : null;
+    const out = [];
+    if (!pdata) return out;
+    let entries;
+    if (recommend) {
+        const feed = pdata.FeedRsp;
+        entries = feed ? feed.List : null;
+    } else {
+        const content = pdata.content;
+        entries = content ? content.v_item : null;
+    }
+    if (!entries) return out;
+    for (const wrap of entries) {
+        if (!wrap) continue;
+        let basic = recommend ? wrap.Playlist : wrap;
+        if (recommend && basic) basic = basic.basic;
+        if (!basic) continue;
+        const tid = String(basic.tid != null ? basic.tid : '');
+        const title = (basic.title || '').trim();
+        if (tid === '' || tid === 'null' || tid === 'undefined' || title === '') continue;
+        const coverObj = basic.cover;
+        const cover = coverObj ? firstNonEmpty(coverObj.medium_url || '', coverObj.default_url || '') : '';
+        out.push({
+            id: tid,
+            name: title,
+            cover: cover,
+            remarks: playCountText(basic.play_cnt != null ? basic.play_cnt : 0),
+            content: String(basic.desc || '').replace(/<br>/g, '\n').trim(),
+        });
+    }
+    return out;
+}
+
+/** 秋秋歌单列表页（cat 筛选值=分类 id，空=推荐流）。 */
+function qqPlaylistPage(pg, extend) {
+    try {
+        const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
+        const page = pageSafe(pg);
+        const items = qqPlaylists(catId, page);
+        return playlistEntriesPage('qq', items, page, items.length >= 30);
+    } catch (e) {
+        log('qqPlaylistPage FAIL : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ 酷狗（kugou，MusicCore.java） ============================
 
 function kgHeaders() {
@@ -536,6 +821,120 @@ function kgSearch(kw) {
     return out;
 }
 
+/** 酷狗榜单歌曲（mobilecdn rank/song）。 */
+function kgToplistSongs(rankid) {
+    const url = 'http://mobilecdn.kugou.com/api/v3/rank/song?rankid=' + enc(rankid)
+        + '&page=1&pagesize=100&version=9108&area_code=1';
+    const resp = getJson(url, kgHeaders());
+    if (resp.status !== 1) return [];
+    const data = resp.data;
+    return kgParseInfoList(data ? data.info : null);
+}
+
+/** 酷狗榜单目录（mobilecdn rank/list，动态；该域名 https 证书 SNI 不匹配必须 http；失败回退内置 TOP 榜）。 */
+function kgRankList() {
+    try {
+        const resp = getJson('http://mobilecdn.kugou.com/api/v3/rank/list?version=9108&area_code=1', kgHeaders());
+        const data = resp.data;
+        const info = data ? data.info : null;
+        const out = [];
+        if (info) {
+            for (let i = 0; i < info.length && out.length < 30; i++) {
+                const r = info[i];
+                if (!r) continue;
+                const id = String(r.rankid != null ? r.rankid : 0);
+                const name = (r.rankname || '').trim();
+                if (id === '' || id === '0' || name === '') continue;
+                out.push([id, name, String(r.imgurl || '').replace('{size}', '240')]);
+            }
+        }
+        if (out.length > 0) return out;
+    } catch (e) {
+        log('kgRankList FAIL: ' + e);
+    }
+    return [['8888', '酷狗TOP榜', '']];
+}
+
+/** 酷狗歌单歌曲（mobilecdn special/song specialid；http，同榜单）。 */
+function kgPlaylistSongs(specialid) {
+    const url = 'http://mobilecdn.kugou.com/api/v3/special/song?specialid=' + enc(specialid)
+        + '&page=1&pagesize=300&version=9108&area_code=1';
+    const resp = getJson(url, kgHeaders());
+    const data = resp.data;
+    return kgParseInfoList(data ? data.info : null);
+}
+
+/** 酷狗 v9 歌单列表抓取（lx getSongList/filterList 蓝本）：tagId 空=推荐流，非空=分类。 */
+function kgV9Playlists(tagId, page) {
+    const url = 'http://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_ajax=1&cdn=cdn&t=5'
+        + '&c=' + enc(tagId) + '&p=' + page;
+    const resp = getJson(url, headers(['User-Agent', WEB_UA, 'Referer', 'http://www2.kugou.kugou.com/']));
+    const out = [];
+    if (resp.status !== 1) return out;
+    const specials = resp.special_db;
+    if (!specials) return out;
+    for (const p of specials) {
+        if (!p) continue;
+        const id = String(p.specialid != null ? p.specialid : '');
+        const name = (p.specialname || '').trim();
+        // 防御：specialid 缺失/非数字（null 会转 "null" 字符串）直接跳过，防脏 id 进列表
+        if (!/^\d+$/.test(id) || id === '0' || name === '') continue;
+        // lx filterList：total_play_count（服务端已格式化字符串如"1718.4万"）优先，否则格式化 play_count
+        const tpc = (p.total_play_count || '').trim();
+        const remarks = (tpc === '' || tpc === '0') ? playCountText(p.play_count != null ? p.play_count : 0) : tpc;
+        out.push({
+            id: id,
+            name: name,
+            cover: firstNonEmpty(p.img || '', p.imgurl || '').replace('{size}', '240'),
+            remarks: remarks,
+            content: (p.intro || '').trim(),
+        });
+    }
+    return out;
+}
+
+/** 酷狗 v9 歌单分类（lx getTags 蓝本：getSpecial?is_smarty=1 data.tagids 分组平铺 [tagId, name]）。 */
+function kgV9Cats() {
+    const out = [];
+    try {
+        const resp = getJson('http://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_smarty=1&cdn=cdn&t=5&c=',
+            headers(['User-Agent', WEB_UA, 'Referer', 'http://www2.kugou.kugou.com/']), 6000);
+        if (resp.status !== 1) return out;
+        const data = resp.data;
+        const tags = data ? data.tagids : null;
+        if (!tags) return out;
+        for (const k of Object.keys(tags)) {
+            if (out.length >= 40) break;
+            const grp = tags[k];
+            const items = grp ? grp.data : null;
+            if (!items) continue;
+            for (let i = 0; i < items.length && out.length < 40; i++) {
+                const t = items[i];
+                if (!t) continue;
+                const id = String(t.id != null ? t.id : '');
+                const name = (t.name || '').trim();
+                if (id !== '' && name !== '' && id !== '0') out.push([id, name]);
+            }
+        }
+    } catch (e) {
+        log('kgV9Cats FAIL : ' + e);
+    }
+    return out;
+}
+
+/** 小枸歌单列表页（cat 筛选值=v9 tag id，空=推荐流）。 */
+function kgPlaylistPage(pg, extend) {
+    try {
+        const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
+        const page = pageSafe(pg);
+        const items = kgV9Playlists(catId, page);
+        return playlistEntriesPage('kugou', items, page, items.length >= 20);
+    } catch (e) {
+        log('kgPlaylistPage FAIL : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ 汽水（soda，MusicCore.java） ============================
 
 const SODA_BUILTIN_RANKS = [
@@ -606,7 +1005,7 @@ function sodaSearch(kw) {
         if (p.length > 0) p += '&';
         p += kv[0] + '=' + enc(kv[1]);
     }
-    p += '&q=' + enc(kw) + '&cursor=0&count=20';
+        p += '&q=' + enc(kw) + '&cursor=0&count=20';
     const resp = getJson('https://api.qishui.com/luna/search/track?' + p,
         headers(['User-Agent', SODA_APP_UA, 'Content-Type', 'application/json; charset=UTF-8']));
     const groups = resp.result_groups;
@@ -621,6 +1020,89 @@ function sodaSearch(kw) {
             const s = track ? sodaParseTrack(track) : null;
             if (s && !out.some((e) => e.id === s.id)) out.push(s);
         }
+    }
+    return out;
+}
+
+/** 汽水 PC App 参数（sodaPcParams 蓝本，时间戳动态）。 */
+function sodaPcParams() {
+    const now = Date.now();
+    return 'aid=386088&app_name=luna_pc&region=cn&geo_region=cn&os_region=cn&sim_region='
+        + '&device_id=' + now + '&cdid=&iid=' + (now + 1)
+        + '&version_name=3.3.0&version_code=30030000&channel=official&build_mode=master'
+        + '&network_carrier=&ac=wifi&tz_name=Asia/Shanghai&resolution='
+        + '&device_platform=windows&device_type=Windows&os_version=Windows%2011&fp=' + now;
+}
+
+function sodaPcHeaders() {
+    return headers(['User-Agent', 'LunaPC/3.3.0(359450208)',
+        'x-luna-background-type', 'foreground',
+        'x-luna-is-background-req', '0',
+        'x-luna-is-local-user', '1']);
+}
+
+/** charts 响应解析：chart.track_ranks[].track（status_code 缺省视为成功）。 */
+function sodaParseChartResp(resp) {
+    const out = [];
+    if (!resp) return out;
+    if ('status_code' in resp && resp.status_code !== 0) return out;
+    const chart = resp.chart;
+    const ranks = chart ? chart.track_ranks : null;
+    if (!ranks) return out;
+    for (const item of ranks) {
+        const track = item ? item.track : null;
+        const s = track ? sodaParseTrack(track) : null;
+        if (s) out.push(s);
+    }
+    return out;
+}
+
+/** 汽水榜单歌曲（luna/pc/charts/{id}，PC App 参数失败回退移动端；再回退歌单详情）。 */
+function sodaChartSongs(chartId) {
+    // 1) PC App charts（响应无 status_code 时视为成功，直接读 chart.track_ranks）
+    try {
+        const resp = getJson('https://api.qishui.com/luna/pc/charts/' + enc(chartId) + '?' + sodaPcParams(),
+            sodaPcHeaders());
+        const parsed = sodaParseChartResp(resp);
+        if (parsed.length > 0) return parsed;
+        log('sodaChart pc empty id=' + chartId);
+    } catch (e) {
+        log('sodaChart pc FAIL id=' + chartId + ' : ' + e);
+    }
+    // 2) 移动端 charts
+    try {
+        const resp = getJson('https://api5-lf.qishui.com/luna/charts/' + enc(chartId) + '?charge=0',
+            headers(['User-Agent', SODA_WEB_UA]));
+        const parsed = sodaParseChartResp(resp);
+        if (parsed.length > 0) return parsed;
+        log('sodaChart mobile empty id=' + chartId);
+    } catch (e) {
+        log('sodaChart mobile FAIL id=' + chartId + ' : ' + e);
+    }
+    // 3) 歌单详情兜底（music-lib：官方榜单 ID 与推荐歌单 ID 共用链路）
+    try {
+        return sodaPlaylistSongs(chartId);
+    } catch (e) {
+        log('sodaChart playlist FAIL id=' + chartId + ' : ' + e);
+    }
+    return [];
+}
+
+/** 汽水歌单歌曲（luna/pc/playlist/detail）。 */
+function sodaPlaylistSongs(playlistId) {
+    const resp = getJson('https://api.qishui.com/luna/pc/playlist/detail?playlist_id=' + enc(playlistId)
+        + '&aid=386088&device_platform=web&channel=pc_web',
+        headers(['User-Agent', SODA_WEB_UA]));
+    if (resp.status_code !== 0) return [];
+    const resources = resp.media_resources;
+    const out = [];
+    if (!resources) return out;
+    for (const res of resources) {
+        const entity = res ? res.entity : null;
+        const wrapper = entity ? entity.track_wrapper : null;
+        const track = wrapper ? wrapper.track : null;
+        const s = track ? sodaParseTrack(track) : null;
+        if (s) out.push(s);
     }
     return out;
 }
@@ -720,6 +1202,119 @@ function kwToplistSongs(bangId) {
     return out;
 }
 
+/** 酷我歌单歌曲（nplserver getlistinfo，3 页×100 聚合）。 */
+function kwPlaylistSongs(pid) {
+    const out = [];
+    for (let page = 0; page < 3; page++) {
+        const url = 'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=' + enc(pid)
+            + '&pn=' + page + '&rn=100&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=1&newver=1';
+        let resp;
+        try {
+            resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
+        } catch (e) {
+            log('kwPlaylistSongs page ' + page + ' FAIL pid=' + pid + ' : ' + e);
+            break;
+        }
+        const musiclist = resp.musiclist;
+        if (!musiclist || musiclist.length === 0) break;
+        for (const item of musiclist) {
+            if (!item) continue;
+            const rid = firstNonEmpty(item.id != null ? String(item.id) : '', item.musicrid || '').trim();
+            const name = firstNonEmpty(item.name || '', item.songname || '');
+            if (rid === '' || name === '') continue;
+            let duration = 0;
+            try {
+                const d = item.duration;
+                duration = typeof d === 'number' ? Math.floor(d) : parseInt(String(d != null ? d : '0'), 10) || 0;
+            } catch (e) { /* ignore */ }
+            out.push(Song('kuwo', rid, name,
+                firstNonEmpty(item.artist || '', item.artist_name || ''),
+                (item.album || '').trim(),
+                kwImgUrl(firstNonEmpty(item.albumpic || '', item.hts_img || '')),
+                duration));
+        }
+    }
+    return out;
+}
+
+/** 蜗牛歌单分类（lx kw getTag 蓝本：getTagList，值={id}-{digest}）。 */
+function kwPlaylistCats() {
+    const out = [];
+    try {
+        const url = 'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0'
+            + '&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576';
+        const resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])), 6000);
+        if (resp.code !== 200) return out;
+        const groups = resp.data;
+        if (!groups) return out;
+        for (let g = 0; g < groups.length && out.length < 40; g++) {
+            const grp = groups[g];
+            const items = grp ? grp.data : null;
+            if (!items) continue;
+            for (let i = 0; i < items.length && out.length < 40; i++) {
+                const t = items[i];
+                if (!t) continue;
+                const id = (t.id || '').trim();
+                const digest = (t.digest || '').trim();
+                const name = (t.name || '').trim();
+                if (id === '' || digest === '' || name === '') continue;
+                out.push([id + '-' + digest, name]);
+            }
+        }
+    } catch (e) {
+        log('kwPlaylistCats FAIL : ' + e);
+    }
+    return out;
+}
+
+/** 蜗牛歌单列表抓取（lx kw getList 蓝本）：catId 空=getRcmPlayList(order=hot)，非空=getTagPlayList。 */
+function kwPlaylists(catId, page) {
+    const common = 'loginUid=0&loginSid=0&appUid=76039576';
+    let url;
+    if (catId === '') {
+        url = 'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList?' + common + '&pn=' + page + '&rn=30&order=hot';
+    } else {
+        const id = catId.indexOf('-') > 0 ? catId.substring(0, catId.indexOf('-')) : catId;
+        url = 'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?' + common + '&pn=' + page + '&id=' + enc(id) + '&rn=30';
+    }
+    const resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
+    if (resp.code !== 200) return [];
+    const data = resp.data;
+    const arr = data ? data.data : null;
+    const out = [];
+    if (!arr) return out;
+    for (const item of arr) {
+        if (!item) continue;
+        // digest 8=普通歌单（nplserver getlistinfo 直达，与 kwPlaylistSongs 对齐）；13=专辑 4=歌手不收
+        const digest = (item.digest || '8').trim();
+        const pid = (item.id || '').trim();
+        const name = (item.name || '').trim();
+        if (pid === '' || name === '') continue;
+        if (digest !== '8') continue;
+        out.push({
+            id: pid,
+            name: name,
+            cover: item.img || '',
+            remarks: playCountText(item.listencnt != null ? item.listencnt : 0),
+            content: (item.desc || '').trim(),
+        });
+    }
+    return out;
+}
+
+/** 蜗牛歌单列表页（cat 筛选值={id}-{digest}，空=推荐）。 */
+function kwPlaylistPage(pg, extend) {
+    try {
+        const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
+        const page = pageSafe(pg);
+        const items = kwPlaylists(catId, page);
+        return playlistEntriesPage('kuwo', items, page, items.length >= 30);
+    } catch (e) {
+        log('kwPlaylistPage FAIL : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ 咪咕（migu，MusicCore.java） ============================
 
 function mgHeaders() {
@@ -816,6 +1411,210 @@ function mgImgUrl(image) {
     return image;
 }
 
+/** 咪咕榜单歌曲（bmw rank-info，songData 内嵌歌曲 JSON）。 */
+function mgToplistSongs(rankId) {
+    const out = [];
+    const seen = new Set();
+    for (let pageNo = 1; pageNo <= 2; pageNo++) {
+        let resp;
+        try {
+            resp = getJson('https://app.c.nf.migu.cn/bmw/rank/rank-info/v1.0?pageNo=' + pageNo
+                + '&rankId=' + enc(rankId), mgHeaders());
+        } catch (e) {
+            log('mgToplistSongs page ' + pageNo + ' FAIL id=' + rankId + ' : ' + e);
+            break;
+        }
+        if (resp.code != null && resp.code !== '000000') break;
+        const data = resp.data;
+        const contents = data ? data.contents : null;
+        if (!contents || contents.length === 0) break;
+        for (const item of contents) {
+            const songData = item ? (item.songData || '') : '';
+            if (songData === '') continue;
+            try {
+                const parsed = safeParse(songData);
+                const s = parsed ? mgConvertItem(parsed) : null;
+                if (s && !seen.has(s.id)) { seen.add(s.id); out.push(s); }
+            } catch (e) { /* ignore */ }
+        }
+        if (!data || !data.hasNextPage) break;
+    }
+    return out;
+}
+
+/** 咪咕榜单目录（pc/bmw rank-index v1.0 主通道 + bmw v2.0 回退，动态；失败回退内置热歌榜）。 */
+function mgRankList() {
+    // miguMusic-api-enhanced rank_index.ts 蓝本：app.c.nf.migu.cn/pc/bmw（实测可达）
+    let out = mgRankIndex('https://app.c.nf.migu.cn/pc/bmw/rank/rank-index/v1.0');
+    if (out.length > 0) return out;
+    // 旧 app.u.nf.migu.cn v2.0 回退
+    out = mgRankIndex('https://app.u.nf.migu.cn/bmw/rank/rank-index/v2.0');
+    if (out.length > 0) return out;
+    return [['83048887', '咪咕全网热歌榜', '']];
+}
+
+/** 咪咕榜单目录拉取（data.contents[].contents[]，rankId/rankName/imageUrl；两组端点同构）。 */
+function mgRankIndex(url) {
+    try {
+        const resp = getJson(url, mgHeaders(), 6000);
+        if (resp.code != null && resp.code !== '000000') {
+            log('mgRankIndex ' + url + ' code=' + resp.code);
+            return [];
+        }
+        const data = resp.data;
+        const contents = data ? data.contents : null;
+        const out = [];
+        const seen = new Set();
+        if (contents) {
+            for (let i = 0; i < contents.length && out.length < 30; i++) {
+                const group = contents[i];
+                const list = group ? group.contents : null;
+                if (!list) continue;
+                for (let j = 0; j < list.length && out.length < 30; j++) {
+                    const r = list[j];
+                    if (!r) continue;
+                    const id = (r.rankId || '').trim();
+                    const name = (r.rankName || '').trim();
+                    if (id === '' || name === '' || seen.has(id)) continue;
+                    seen.add(id);
+                    out.push([id, name, r.imageUrl || '']);
+                }
+            }
+        }
+        return out;
+    } catch (e) {
+        log('mgRankIndex FAIL ' + url + ' : ' + e);
+        return [];
+    }
+}
+
+/** 咪咕歌单歌曲（MIGUM3.0 playlist/song v2.0）。 */
+function mgPlaylistSongs(playlistId) {
+    const out = [];
+    for (let pageNo = 1; pageNo <= 3; pageNo++) {
+        let resp;
+        try {
+            resp = getJson('https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?'
+                + 'pageNo=' + pageNo + '&pageSize=50&playlistId=' + enc(playlistId), mgHeaders());
+        } catch (e) {
+            log('mgPlaylistSongs page ' + pageNo + ' FAIL id=' + playlistId + ' : ' + e);
+            break;
+        }
+        const data = resp.data;
+        const songList = data ? data.songList : null;
+        if (!songList || songList.length === 0) break;
+        for (const item of songList) {
+            if (!item) continue;
+            let s = mgConvertItem(item.songItem);
+            if (!s) s = mgConvertItem(item);
+            if (s) out.push(s);
+        }
+    }
+    return out;
+}
+
+/** 小蜜歌单分类（lx mg getTag 蓝本：musiclistplaza-taglist，texts=[name, id]）。 */
+function mgPlaylistCats() {
+    const out = [];
+    try {
+        const resp = getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-taglist/release', mgHeaders(), 6000);
+        if (resp.code !== '000000') return out;
+        const data = resp.data;
+        if (!data) return out;
+        for (let g = 0; g < data.length && out.length < 40; g++) {
+            const grp = data[g];
+            const content = grp ? grp.content : null;
+            if (!content) continue;
+            for (let i = 0; i < content.length && out.length < 40; i++) {
+                const tag = content[i];
+                const texts = tag ? tag.texts : null;
+                if (!texts || texts.length < 2) continue;
+                const name = String(texts[0] || '').trim();
+                const id = String(texts[1] || '').trim();
+                if (name !== '' && id !== '') out.push([id, name]);
+            }
+        }
+    } catch (e) {
+        log('mgPlaylistCats FAIL : ' + e);
+    }
+    return out;
+}
+
+/** 咪咕推荐流递归收集（lx filterList2 蓝本：contents 下钻，resType=2021 为歌单卡片）。 */
+function mgCollectPlaylists(arr, out, ids) {
+    if (!arr) return;
+    for (const item of arr) {
+        if (!item) continue;
+        if (item.contents) {
+            mgCollectPlaylists(item.contents, out, ids);
+            continue;
+        }
+        const resId = (item.resId || '').trim();
+        if (item.resType === '2021' && resId !== '' && !ids.has(resId)) {
+            ids.add(resId);
+            out.push({
+                id: resId,
+                name: (item.txt || '').trim(),
+                cover: item.img || '',
+                content: item.txt2 || '',
+            });
+        }
+    }
+}
+
+/** 小蜜歌单列表抓取（lx mg getList 蓝本）：catId 空=playlist-square-recommend，非空=musiclistplaza-listbytag。 */
+function mgPlaylists(catId, page) {
+    let resp;
+    if (catId === '') {
+        resp = getJson('https://app.c.nf.migu.cn/pc/bmw/page-data/playlist-square-recommend/v1.0'
+            + '?templateVersion=2&pageNo=' + page, mgHeaders());
+    } else {
+        resp = getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-listbytag/release'
+            + '?pageNumber=' + page + '&templateVersion=2&tagId=' + enc(catId), mgHeaders());
+    }
+    const out = [];
+    if (resp.code !== '000000') return out;
+    const data = resp.data;
+    if (!data) return out;
+    if (catId === '') {
+        mgCollectPlaylists(data.contents, out, new Set());
+        return out;
+    }
+    const cols = data.contentItemList;
+    if (!cols) return out;
+    // lx 取 contentItemList[1].itemList；防御式改为找第一个带 itemList 的列
+    for (let c = 0; c < cols.length; c++) {
+        const col = cols[c];
+        const items = col ? col.itemList : null;
+        if (!items) continue;
+        for (const item of items) {
+            if (!item) continue;
+            const logEvent = item.logEvent;
+            const id = logEvent ? (logEvent.contentId || '').trim() : '';
+            const name = (item.title || '').trim();
+            if (id === '' || name === '') continue;
+            const barList = item.barList;
+            const play = barList && barList[0] ? (barList[0].title || '') : '';
+            out.push({ id: id, name: name, cover: item.imageUrl || '', remarks: play });
+        }
+        if (out.length > 0) break;
+    }
+    return out;
+}
+
+/** 小蜜歌单列表页（cat 筛选值=tagId，空=推荐）。 */
+function mgPlaylistPage(pg, extend) {
+    try {
+        const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
+        const page = pageSafe(pg);
+        const items = mgPlaylists(catId, page);
+        return playlistEntriesPage('migu', items, page, items.length >= 30);
+    } catch (e) {
+        log('mgPlaylistPage FAIL : ' + e);
+        return pageDataEmpty(1);
+    }
+}
+
 // ============================ 搜索 / 榜单统一入口（MusicCore.java） ============================
 
 function hotRankId(platform) {
@@ -852,12 +1651,10 @@ function rankList(platform) {
         return KW_BUILTIN_RANKS.map((r) => [r[0], r[1], '']);
     }
     if (platform === 'kugou') {
-        // kgRankList（mobilecdn rank/list 动态榜单）未移植
-        return [['8888', '酷狗TOP榜', '']];
+        return kgRankList();
     }
     if (platform === 'migu') {
-        // mgRankList（bmw 榜单动态目录）未移植
-        return [];
+        return mgRankList();
     }
     return [];
 }
@@ -871,28 +1668,34 @@ function rankSongs(platform, rankId) {
         case 'qq':
             return qqToplistSongs(rankId);
         case 'kugou':
-            // kgToplistSongs 未移植
-            return [];
+            return kgToplistSongs(rankId);
         case 'soda':
-            // sodaChartSongs 未移植（soda 榜单端点缺口，同 kg/mg 守卫口径）
-            return [];
+            return sodaChartSongs(rankId);
         case 'kuwo':
             return kwToplistSongs(rankId);
         case 'migu':
-            // mgToplistSongs 未移植
-            return [];
+            return mgToplistSongs(rankId);
         default:
             return [];
     }
 }
 
-/** 平台歌单歌曲统一入口（仅 netease 移植，其余歌单端点未移植）。 */
+/** 平台歌单歌曲统一入口。 */
 function playlistSongs(platform, playlistId) {
     switch (platform) {
         case 'netease':
             return nePlaylistSongs(playlistId);
+        case 'qq':
+            return qqPlaylistSongs(playlistId);
+        case 'kugou':
+            return kgPlaylistSongs(playlistId);
+        case 'soda':
+            return sodaPlaylistSongs(playlistId);
+        case 'kuwo':
+            return kwPlaylistSongs(playlistId);
+        case 'migu':
+            return mgPlaylistSongs(playlistId);
         default:
-            log('playlistSongs 未移植 platform=' + platform);
             return [];
     }
 }
@@ -1914,18 +2717,84 @@ function lxMusicUrl(source, songId) {
 
 // ============================ homeContent（MusicCore.homeContent("all") 结构对齐） ============================
 
+// ============================ 分类基建（MusicCore catsOf/catsParallel/catsJson） ============================
+
+const CATS_CACHE = new Map();
+
+/** 分类统一出口：缓存优先，未命中同步拉取。netease 返回 [名,名]，其余 [tagId, 名]。 */
+function catsOf(platform) {
+    const hit = CATS_CACHE.get(platform);
+    if (hit) return hit;
+    let out = [];
+    try {
+        if (platform === 'netease') {
+            out = neCatlist().map((n) => [n, n]);
+        } else if (platform === 'kugou') {
+            out = kgV9Cats();
+        } else if (platform === 'qq') {
+            out = qqPlaylistCats();
+        } else if (platform === 'kuwo') {
+            out = kwPlaylistCats();
+        } else if (platform === 'migu') {
+            out = mgPlaylistCats();
+        }
+    } catch (e) {
+        log('catsOf ' + platform + ' FAIL : ' + e);
+    }
+    CATS_CACHE.set(platform, out);
+    return out;
+}
+
+/**
+ * 五平台分类拉取（catsParallel 等价）：Java 侧线程池并行 + 6s 截断；JS 同步宿主无并行能力，
+ * 改为顺序拉取 + 单请求 6s 短超时 + 进程缓存，失败回退缓存或空（仅「全部」筛选）。
+ */
+function catsAllPlatforms() {
+    const out = {};
+    for (const p of ['netease', 'kugou', 'qq', 'kuwo', 'migu']) {
+        out[p] = catsOf(p);
+    }
+    return out;
+}
+
+/** 分类筛选数组（n=名称 v=cat 值），首项固定「全部」。 */
+function catsJson(cats) {
+    const arr = [{ n: '全部', v: '' }];
+    for (const c of cats || []) {
+        if (!c || c.length < 2 || c[0] === '' || c[1] === '') continue;
+        arr.push({ n: c[1], v: c[0] });
+    }
+    return arr;
+}
+
+// ============================ 目录链路（homeContent/categoryContent） ============================
+
 function musicHomeContent(filter) {
     try {
         const classes = [
             { type_id: 'hot', type_name: '热歌榜' },
+            { type_id: 'netease_rank', type_name: platformName('netease') + '榜单' },
+            { type_id: 'qq_rank', type_name: platformName('qq') + '榜单' },
+            { type_id: 'kugou_rank', type_name: platformName('kugou') + '榜单' },
+            { type_id: 'kuwo_rank', type_name: platformName('kuwo') + '榜单' },
+            { type_id: 'migu_rank', type_name: platformName('migu') + '榜单' },
             { type_id: 'netease', type_name: platformName('netease') + '歌单' },
             { type_id: 'kugou', type_name: platformName('kugou') + '歌单' },
             { type_id: 'qq', type_name: platformName('qq') + '歌单' },
             { type_id: 'kuwo', type_name: platformName('kuwo') + '歌单' },
             { type_id: 'migu', type_name: platformName('migu') + '歌单' },
         ];
-        // filters（catsParallel 五平台并行分类聚合）未移植：filters 字段按壳协议省略
-        return JSON.stringify({ class: classes });
+        const result = { class: classes };
+        if (filter) {
+            // 五平台分类拉取（缓存优先 + 短超时），filters 按 Java 协议 key=cat name=分类
+            const catsAll = catsAllPlatforms();
+            const filters = {};
+            for (const p of ['netease', 'kugou', 'qq', 'kuwo', 'migu']) {
+                filters[p] = [{ key: 'cat', name: '分类', value: catsJson(catsAll[p] || []) }];
+            }
+            result.filters = filters;
+        }
+        return JSON.stringify(result);
     } catch (e) {
         log('homeContent FAIL p=all : ' + e);
         return '';
@@ -1936,6 +2805,7 @@ function musicHomeContent(filter) {
 
 function musicCategoryContent(tid, pg, filter, extend) {
     const platformOfTid = tid == null ? '' : String(tid).trim();
+    const ex = extend || {};
     try {
         if (platformOfTid === 'hot') {
             return songsToPageData(hotMerge());
@@ -1944,11 +2814,20 @@ function musicCategoryContent(tid, pg, filter, extend) {
             const p = platformOfTid.substring(0, platformOfTid.length - 5);
             return rankPage(p);
         }
-        if (platformOfTid === 'netease' || platformOfTid === 'kugou' || platformOfTid === 'qq'
-            || platformOfTid === 'kuwo' || platformOfTid === 'migu') {
-            // 歌单列表页（ne/kg/qq/kw/mg playlistPage）未移植
-            log('categoryContent 歌单页未移植 tid=' + platformOfTid);
-            return pageDataEmpty(pageSafe(pg));
+        if (platformOfTid === 'netease') {
+            return nePlaylistPage(pg, ex);
+        }
+        if (platformOfTid === 'kugou') {
+            return kgPlaylistPage(pg, ex);
+        }
+        if (platformOfTid === 'qq') {
+            return qqPlaylistPage(pg, ex);
+        }
+        if (platformOfTid === 'kuwo') {
+            return kwPlaylistPage(pg, ex);
+        }
+        if (platformOfTid === 'migu') {
+            return mgPlaylistPage(pg, ex);
         }
         return pageDataEmpty(pageSafe(pg));
     } catch (e) {

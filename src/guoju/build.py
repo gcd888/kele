@@ -64,7 +64,9 @@ MUSIC_SPEC = {
         ("lx_qingmeng", "🎧清梦"), ("lx_yecao", "🎧野草"), ("lx_juhe_cf", "🎧聚合CF"),
         ("lx_hello_world", "🎧HelloWorld"), ("lx_changqing", "🎧长青"), ("lx_donghua", "🎧动画"),
         ("lx_tianya", "🎧天涯"), ("lx_qingsebian", "🎧青色彼岸"), ("lx_yehua", "🎧野花"),
-        ("lx_dujia_v7", "🎧独家v7"),
+        ("lx_dujia_v9", "🎧独家v9"),
+        ("lx_annie_v7", "🎧安妮独家"), ("lx_xingchen", "🎧星尘"), ("lx_qixian", "🎧栖弦"),
+        ("lx_yezi", "🎧椰子"), ("lx_aya", "🎧aya"), ("lx_qingliang", "🎧轻量"), ("lx_hei", "🎧Hei聚合"),
     ],
     "mv_sources": [
         ("guoguoyunying", "🎬芸映", "neteasemv.js"),

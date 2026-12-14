@@ -1,12 +1,20 @@
 {
   "urls": [
     {
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐直播/可乐直播.json",
+      "name": "📺┃可乐直播"
+    },
+    {
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐K歌/可乐K歌.json",
+      "name": "🎤┃可乐K歌"
+    },
+    {
       "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐短剧/keledram.json",
-      "name": "🍎|可乐短剧"
+      "name": "🍎┃可乐短剧"
     },
     {
       "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐听歌/可乐听歌.json",
-      "name": "🎧|可乐听歌"
+      "name": "🎧┃可乐听歌"
     }
   ]
 }
