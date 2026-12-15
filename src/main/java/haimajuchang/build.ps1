@@ -1,5 +1,5 @@
 ﻿# Build haimajuchang spider jar: javac (stub + android.jar) -> R8 obfuscate+dex -> zip (haimajuchang-spider.bin)
-# Output: ..\..\guoju-api\果果短剧\lib\haimajuchang-spider.bin (classes.dex) + MD5 (for 果果短剧.json dramas.jar)
+# Output: ..\..\..\guoju-api\java\果果短剧\lib\haimajuchang-spider.bin (classes.dex) + MD5 (for 果果短剧.json dramas.jar)
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -80,7 +80,9 @@ if (-not (Test-Path $dexPath)) { throw "classes.dex not generated" }
 
 # 5. zip (MANIFEST.MF + classes.dex, forward-slash entries)
 Add-Type -AssemblyName System.IO.Compression
-$outRepoDir = Join-Path (Join-Path $root "..\..\guoju-api\果果短剧") "lib"
+# guoju-api 已重构为 kele/src/guoju-api/{java,js} 双 flavor：产物必须落 java flavor
+# （此前 ..\..\guoju-api 两级跳写进 src/main 孤岛路径）
+$outRepoDir = Join-Path (Join-Path $root "..\..\..\guoju-api\java\果果短剧") "lib"
 $jarPath = Join-Path $outRepoDir "haimajuchang-spider.bin"
 if (-not (Test-Path $outRepoDir)) { New-Item -ItemType Directory -Path $outRepoDir -Force | Out-Null }
 $fs = [System.IO.File]::Create($jarPath)
@@ -106,7 +108,7 @@ $size = (Get-Item $jarPath).Length
 Write-Host ""
 Write-Host "BUILD OK: $jarPath ($size bytes)"
 Write-Host "MD5: $md5"
-$dramaJson = Join-Path $root "..\..\guoju-api\果果短剧\果果短剧.json"
+$dramaJson = Join-Path $root "..\..\..\guoju-api\java\果果短剧\果果短剧.json"
 if (Test-Path $dramaJson) {
     $content = Get-Content $dramaJson -Raw -Encoding UTF8
     $updated = $content -replace 'haimajuchang-spider\.bin;md5;[0-9a-f]{32}', "haimajuchang-spider.bin;md5;$md5"

@@ -27,6 +27,7 @@ import '../lib/crypto-js.js';
 import cheerio from '../lib/cheerio.min.js';
 import { b64ToBytes, utf8ToBytes, bytesToUtf8 } from '../lib/binutil.js';
 import { httpGet, httpPost, bodyOf, headersOf, javaUrlEncode, urlEncode, homeData, vod, pageData, detailData, playFail, log } from './muCore.js';
+import { groupsOf as cloudGroupsOf, playerContent as cloudEnginePlay, isCloudId } from './cloudCore.js';
 
 // ============================ 常量（Java static 块逐行对齐） ============================
 
@@ -1345,9 +1346,15 @@ function detail(list) {
             el.vod_play_from = '提示';
             el.vod_play_url = (isEmpty(reply.msg) ? '未提取到光鸭链接' : reply.msg) + '$' + id;
         } else {
-            el.vod_play_from = buildFrom(links);
-            const playUrl = buildUrl(links);
-            el.vod_play_url = playUrl;
+            // 云盘引擎（2026-11-24 接入）：夸克/UC/123 链接 → 清单分组；光鸭链接保持原样（play 显式提示）
+            const engineGroups = cloudGroupsOf(links);
+            if (engineGroups.length) {
+                el.vod_play_from = engineGroups.map(g => g.from).join('$$$');
+                el.vod_play_url = engineGroups.map(g => g.url).join('$$$');
+            } else {
+                el.vod_play_from = buildFrom(links);
+                el.vod_play_url = buildUrl(links);
+            }
         }
         return detailData(el);
     } catch (e) {
@@ -1456,6 +1463,13 @@ function actionContent(str) {
 }
 
 function playerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链；光鸭原始链接 id → 显式失败说明（C0342a0 SDK 未还原）
+    try {
+        if (isCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        log('cloud play FAIL', e && e.message);
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
     // Java Cloud.playerContent：guangya_* 旗标 → C0342a0.x.W(flag, id)（光鸭 SDK 取直链）。
     // GuangYa 网盘 SDK（C0342a0，96KB 深度反射混淆）无法静态还原 → 显式失败说明。
     return playFail('光鸭', '光鸭网盘取直链依赖的 C0342a0 SDK（OAuth 登录/文件列表/直链 API）在混淆层无法静态还原，JS 版未实现播放');

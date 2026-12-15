@@ -21,7 +21,10 @@
  * 与 Java 版的差异（壳协议约束，算法不变）：
  *  - 凭据落盘：外置 files JSON → local（key 'qg_account'）；
  *  - HttpURLConnection → 壳 req（redirect:0 手动跟随、set-cookie 从响应头解析）；
- *  - org.json → safeParse（长 id 精度保护）。
+ *  - org.json → safeParse（长 id 精度保护）；
+ *  - 宿主 HTTP 异步化（2026-12-02，随 qingguoduanju.js Promise 化）：本文件 3 处 req
+ *    （finishRedirect/call/passportCall）与注入面 deps.appDevice/deps.httpText 全部 await，
+ *    调用链 async 化至 handle 出口（checked/storeCookies 等纯函数保持同步）。
  */
 
 import { safeParse, utf8ToBytes, be32, bytesToB64 } from '../lib/binutil.js';
@@ -86,8 +89,8 @@ const LKEY_ACCOUNT = 'qg_account';
 
 // ============================ action 协议入口 ============================
 
-/** deps：{appDevice(force), httpText(url, method, body, headers), log(...)}（由 spider 注入）。 */
-export function handle(deps, json) {
+/** deps：{appDevice(force)→Promise, httpText(url, method, body, headers)→Promise, log(...)}（由 spider 注入）。 */
+export async function handle(deps, json) {
     let reqObj;
     try {
         reqObj = safeParse(json == null ? '{}' : json);
@@ -107,7 +110,7 @@ export function handle(deps, json) {
         if (op === 'cloud.qr.create') {
             const w = new WebLogin();
             loginSession = w;
-            const qr = w.qr();
+            const qr = await w.qr();
             const out = ok();
             out.image = bytesToB64(qr.image);
             out.expire = qr.expiresIn;
@@ -116,10 +119,10 @@ export function handle(deps, json) {
         if (op === 'cloud.qr.poll') {
             const w = loginSession;
             if (w == null) throw new Error('请先获取二维码');
-            const done = w.poll();
+            const done = await w.poll();
             const out = ok();
             if (done) {
-                finalizeLogin(deps, w.credentials());
+                await finalizeLogin(deps, await w.credentials());
                 loginSession = null;
                 out.ok = true;
             } else {
@@ -130,7 +133,7 @@ export function handle(deps, json) {
         if (op === 'cloud.sms.send') {
             const mobile = String(reqObj.mobile == null ? '' : reqObj.mobile).trim();
             if (!mobile) throw new Error('请输入手机号');
-            const s = smsSessionObj().send(mobile);
+            const s = await smsSessionObj().send(mobile);
             const out = ok();
             out.masked = s.maskedMobile;
             out.retry = s.retrySeconds;
@@ -141,15 +144,15 @@ export function handle(deps, json) {
             if (!code) throw new Error('请输入验证码');
             const s = smsSession;
             if (s == null) throw new Error('请先发送验证码');
-            const cookie = s.verify(code);
-            finalizeLogin(deps, cookie);
+            const cookie = await s.verify(code);
+            await finalizeLogin(deps, cookie);
             smsSession = null;
             return JSON.stringify(ok());
         }
         if (op === 'cloud.logout') {
             loginSession = null;
             smsSession = null;
-            local.delete(LKEY_ACCOUNT);
+            local.delete(LKEY_ACCOUNT, '');
             return JSON.stringify(ok());
         }
         if (op === 'cloud.cancel') {
@@ -159,7 +162,7 @@ export function handle(deps, json) {
         }
         if (op === 'cloud.history') {
             const out = ok();
-            out.list = history(deps);
+            out.list = await history(deps);
             return JSON.stringify(out);
         }
         return err('未知操作: ' + op);
@@ -193,9 +196,9 @@ function smsSessionObj() {
 }
 
 /** 登录收尾：绑定注册设备 → 校验红果账号资料 → 凭据落盘（蓝本 AccountController.validateAccount）。 */
-function finalizeLogin(deps, cookie) {
-    const dev = deps.appDevice(false);
-    const info = accountGet(deps, '/reading/user/info/v1/', {}, cookie, dev);
+async function finalizeLogin(deps, cookie) {
+    const dev = await deps.appDevice(false);
+    const info = await accountGet(deps, '/reading/user/info/v1/', {}, cookie, dev);
     const data = info.data || null;
     const bizUserId = data == null ? '' : str(data, 'biz_user_id');
     if (!bizUserId) {
@@ -221,7 +224,7 @@ function load() {
 }
 
 function save(cookie, deviceId, installId, nickname) {
-    local.set(LKEY_ACCOUNT, JSON.stringify({
+    local.set(LKEY_ACCOUNT, '', JSON.stringify({
         cookie: cookie,
         device_id: deviceId,
         install_id: installId,
@@ -241,10 +244,10 @@ class WebLogin {
     }
 
     /** 获取登录二维码（官网 /passport/web/get_qrcode/）。 */
-    qr() {
+    async qr() {
         const params = {};
         params.next = WEB_BASE + '/';
-        const data = checked(this.call('/passport/web/get_qrcode/', null, params));
+        const data = checked(await this.call('/passport/web/get_qrcode/', null, params));
         this.token = String(data.token == null ? '' : data.token);
         let encoded = String(data.qrcode == null ? '' : data.qrcode);
         const at = encoded.indexOf('base64,');
@@ -261,14 +264,14 @@ class WebLogin {
     }
 
     /** 轮询扫码状态；false=等待扫码/确认；true=已确认且拿到登录态。 */
-    poll() {
+    async poll() {
         if (!this.token.trim()) throw new Error('请先获取二维码');
         const params = {};
         params.next = WEB_BASE + '/';
         params.token = this.token;
         let data;
         try {
-            data = checked(this.call('/passport/web/check_qrconnect/', null, params));
+            data = checked(await this.call('/passport/web/check_qrconnect/', null, params));
         } catch (e) {
             // 错误码 13=token 已被消费/失效：说明确认时序已过，按二维码过期引导重取，避免反复报“会话过期”
             const m = e && e.message ? String(e.message) : '';
@@ -281,22 +284,22 @@ class WebLogin {
         }
         if (status === '3' || status === 'confirmed') {
             const redirect = String(data.redirect_url == null ? '' : data.redirect_url);
-            if (redirect) this.finishRedirect(redirect);
+            if (redirect) await this.finishRedirect(redirect);
             if (!this.hasSession()) throw new Error('官网尚未下发登录态，请点击刷新重新扫码');
         }
         return this.hasSession();
     }
 
     /** 发送短信验证码（官网 /passport/web/send_code/，表单混淆 mix_mode=1）。 */
-    send(number) {
-        if (!this.cookies.has('passport_csrf_token')) this.qr(); // 先取 csrf cookie
+    async send(number) {
+        if (!this.cookies.has('passport_csrf_token')) await this.qr(); // 先取 csrf cookie
         this.mobile = number.charAt(0) === '+' ? number : '+86 ' + number;
         const form = {};
         form.mobile = mix(this.mobile);
         form.type = mix('24');
         form.mix_mode = '1';
         form.fixed_mix_mode = '1';
-        const data = checked(this.call('/passport/web/send_code/', form, null));
+        const data = checked(await this.call('/passport/web/send_code/', form, null));
         this.sent = true;
         return {
             maskedMobile: data.mobile ? String(data.mobile) : '你的手机',
@@ -305,7 +308,7 @@ class WebLogin {
     }
 
     /** 验码登录（官网 /passport/web/sms_login/），成功返回可用的 Cookie 串。 */
-    verify(code) {
+    async verify(code) {
         if (!this.sent) throw new Error('请先发送验证码');
         const form = {};
         form.mobile = mix(this.mobile);
@@ -313,14 +316,14 @@ class WebLogin {
         form.login_only = 'true';
         form.mix_mode = '1';
         form.fixed_mix_mode = '1';
-        checked(this.call('/passport/web/sms_login/', form, null));
+        checked(await this.call('/passport/web/sms_login/', form, null));
         return this.credentials();
     }
 
     /** 登录态 Cookie 串（仅 hongguoduanju.com 域内、未过期的 cookie）。 */
-    credentials() {
+    async credentials() {
         if (!this.hasSession()) throw new Error('官网尚未下发登录态，请先在手机确认登录');
-        checked(this.call('/passport/account/info/v2/', null, null));
+        checked(await this.call('/passport/account/info/v2/', null, null));
         const parts = [];
         for (const [k, v] of this.cookies) parts.push(k + '=' + v);
         return parts.join('; ');
@@ -333,7 +336,7 @@ class WebLogin {
     /** 官网确认后的 redirect 收尾（最多 5 跳，域名校验，蓝本 finishRedirect）。
      *  蓝本走 execute()：每跳都带 Cookie 头并解析 Set-Cookie——sessionid 正是在这条链里下发，必须收下。
      *  JS 版经壳 req（redirect:0 手动跟随，逐跳校验协议/域并解析 Set-Cookie）。 */
-    finishRedirect(value) {
+    async finishRedirect(value) {
         let url = resolveUrl(WEB_BASE, value);
         for (let hop = 0; hop < 5; hop++) {
             const m = /^https:\/\/hongguoduanju\.com(\/|$)/.exec(url);
@@ -341,7 +344,7 @@ class WebLogin {
             const headers = { 'Referer': WEB_BASE + '/' };
             const cookieHeader = this.cookieHeader();
             if (cookieHeader) headers['Cookie'] = cookieHeader;
-            const res = req(url, {
+            const res = await req(url, {
                 method: 'get',
                 headers: Object.assign({ 'User-Agent': WEB_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' }, headers),
                 redirect: 0,
@@ -366,7 +369,7 @@ class WebLogin {
     }
 
     /** 官网 passport 请求：公共参数 + CSRF + 可选表单；非 2xx 也读 body（passport 用 JSON 报错）。 */
-    call(path, form, params) {
+    async call(path, form, params) {
         let url = WEB_BASE + path;
         url += '?aid=513755&passport_jssdk_version=3.4.10&passport_jssdk_type=normal'
             + '&account_sdk_source=web&is_from_ttaccountsdk=1&language=zh';
@@ -395,7 +398,7 @@ class WebLogin {
             headers['Content-Type'] = 'application/x-www-form-urlencoded';
             opts.body = body;
         }
-        const res = req(url, opts);
+        const res = await req(url, opts);
         this.storeCookies(res.headers);
         const text = res.content || '';
         try {
@@ -508,7 +511,7 @@ class AppLogin {
     }
 
     /** 发送短信验证码（官方 App 端点 /passport/mobile/send_code/v1/，GET）。 */
-    send(number) {
+    async send(number) {
         this.cookies.clear();
         this.ticket = '';
         this.sent = false;
@@ -519,7 +522,7 @@ class AppLogin {
         passport.device_platform = 'android';
         passport.mobile = this.mobile;
         passport.type = '24'; // login-lab 实测：24=登录验证码；1/3 是绑定/换绑
-        const reply = this.passportCall('/passport/mobile/send_code/v1/', false, passport);
+        const reply = await this.passportCall('/passport/mobile/send_code/v1/', false, passport);
         let data = reply.data && typeof reply.data === 'object' ? reply.data : {};
         // 风控要求滑块验证：App 通道仍可能下发，电视端无法完成，明确引导用户
         if (data.verify_center_decision_conf !== undefined) {
@@ -538,7 +541,7 @@ class AppLogin {
     }
 
     /** 验码登录：多端点依次尝试（蓝本 VERIFY_ATTEMPTS），成功返回 Cookie 串。 */
-    verify(code) {
+    async verify(code) {
         if (!this.sent) throw new Error('请先发送验证码');
         let firstFailure = null;
         // 主端点 sms_login 系列；validate_code 是「已登录校验手机号」入口，对未登录固定回
@@ -559,7 +562,7 @@ class AppLogin {
             passport.code = code;
             passport.type = '24';
             if (this.ticket) passport.mobile_ticket = this.ticket;
-            const reply = this.passportCall(attempts[i][0], attempts[i][1] === 'post', passport);
+            const reply = await this.passportCall(attempts[i][0], attempts[i][1] === 'post', passport);
             if (this.cookies.has('sessionid') || this.cookies.has('sessionid_ss')) break;
             let data = reply.data && typeof reply.data === 'object' ? reply.data : {};
             // 平台会在每次尝试后下发新的 mobile_ticket，后续端点沿用最新值
@@ -602,7 +605,7 @@ class AppLogin {
      * 全套签名头。GET 时业务参数进 query；POST 时业务参数编 urlencoded body、query 只有设备表。
      * 刻意不回发 Cookie；Set-Cookie 解析进 this.cookies。
      */
-    passportCall(path, post, passport) {
+    async passportCall(path, post, passport) {
         const now = Date.now();
         const ts = Math.floor(now / 1000);
         // 设备表：固定指纹 + 版本口径覆盖 7.3.9.32/73932（蓝本 PhoneLogin.call device 块）
@@ -670,7 +673,7 @@ class AppLogin {
             for (let i = 0; i < body.length; i++) arr[i] = body[i] & 255;
             opts.body = String.fromCharCode.apply(null, arr); // urlencoded 全 ASCII，Latin1 直转无损
         }
-        const res = req(url, opts);
+        const res = await req(url, opts);
         this.storeCookies(res.headers);
         const text = res.content || '';
         if (!text) throw new Error('passport 请求失败（HTTP 错误，响应为空）');
@@ -708,16 +711,16 @@ class AppLogin {
  * 云端观看历史：读进度列表（book_types=2）+ multi-detail 批量补标题/封面。
  * 与蓝本一致：按 seriesId 去重、按最近观看倒序。
  */
-function history(deps) {
+async function history(deps) {
     const creds = load();
     if (creds == null) throw new Error('未登录账号');
     const cookie = String(creds.cookie == null ? '' : creds.cookie);
-    const dev = deps.appDevice(false);
+    const dev = await deps.appDevice(false);
 
     const listValues = {};
     listValues.book_types = '2';
     listValues.limit = '50';
-    const resp = accountGet(deps, '/reading/bookapi/read_progress/list/v1/', listValues, cookie, dev);
+    const resp = await accountGet(deps, '/reading/bookapi/read_progress/list/v1/', listValues, cookie, dev);
     let rows = resp.video_data;
     if (rows == null) {
         const data = resp.data;
@@ -771,7 +774,7 @@ function history(deps) {
     const detailValues = {};
     detailValues.book_id = ids;
     detailValues.book_type = '2';
-    const detail = accountGet(deps, '/reading/bookapi/multi-detail/v1/', detailValues, cookie, dev);
+    const detail = await accountGet(deps, '/reading/bookapi/multi-detail/v1/', detailValues, cookie, dev);
     const detailRows = detail.data;
     const out = [];
     for (let i = 0; i < entries.length; i++) {
@@ -818,7 +821,7 @@ function episodeBadge(row) {
  * 账号域签名 GET（仿 Qingguoduanju.appSearchRequest）：设备表组参 → branch0 抖动 →
  * 全套签名头 + Cookie；响应 code!=0 抛用户可读异常。
  */
-function accountGet(deps, path, values, cookie, dev) {
+async function accountGet(deps, path, values, cookie, dev) {
     const now = Date.now();
     const ts = Math.floor(now / 1000);
     let ticket = now;
@@ -853,7 +856,7 @@ function accountGet(deps, path, values, cookie, dev) {
     headers['x-medusa'] = qg.buildMedusa(url, null, ts, dev.device_id);
     headers['x-tt-dt'] = '';
     if (cookie != null && cookie) headers['Cookie'] = cookie;
-    const resp = deps.httpText(url, 'GET', null, headers).trim();
+    const resp = (await deps.httpText(url, 'GET', null, headers)).trim();
     if (!resp) throw new Error('账号接口空响应，请重新登录或稍后重试');
     let json;
     try {

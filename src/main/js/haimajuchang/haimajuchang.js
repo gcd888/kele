@@ -96,7 +96,7 @@ function newUtdid() {
 
 function getUtdid() {
     let u = local.get(LKEY_UTDID, '');
-    if (!u) { u = newUtdid(); local.set(LKEY_UTDID, u); }
+    if (!u) { u = newUtdid(); local.set(LKEY_UTDID, '', u); }
     return u;
 }
 
@@ -154,7 +154,7 @@ function ensureRegistered() {
                 if (userInfo && userInfo.userId) uid = String(userInfo.userId);
                 if (!uid && data && data.userId) uid = String(data.userId);
                 if (!uid) throw new Error('1103 empty userId');
-                local.set(LKEY_USERID, uid);
+                local.set(LKEY_USERID, '', uid);
                 log('register ok userId=' + uid);
                 return;
             } catch (e) {
@@ -320,7 +320,7 @@ function saveCursor(tid, page, data) {
         if (data.fromColumnId) cur.fromColumnId = data.fromColumnId;
         if (data.fromItemId) cur.fromItemId = data.fromItemId;
         if (data.lastColumnStyle !== undefined && data.lastColumnStyle !== null) cur.lastColumnStyle = data.lastColumnStyle;
-        if (Object.keys(cur).length) { all[tid + '|' + (page + 1)] = cur; local.set(LKEY_CURSORS, JSON.stringify(all)); }
+        if (Object.keys(cur).length) { all[tid + '|' + (page + 1)] = cur; local.set(LKEY_CURSORS, '', JSON.stringify(all)); }
     } catch (e) {}
 }
 

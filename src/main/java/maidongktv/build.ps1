@@ -1,5 +1,5 @@
 ﻿# Build maidongktv (mv) spider jar — 麦动K歌取流链路: javac (stub + android.jar) -> R8 obfuscate+dex -> zip (maidongktv-spider.jar)
-# Output: ..\..\guoju-api\果果音乐\lib\maidongktv-spider.jar (classes.dex) + MD5 (for 果果音乐.json musics.jar)
+# Output: ..\..\..\guoju-api\java\果果音乐\lib\maidongktv-spider.jar (classes.dex) + MD5 (for 果果音乐.json musics.jar)
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -79,7 +79,7 @@ $rules = Join-Path $root "proguard.rules"
 if (-not (Test-Path $rules)) { throw "proguard.rules not found: $rules" }
 $dexOutDir = Join-Path $outDir "dexout"
 New-Item -ItemType Directory -Path $dexOutDir | Out-Null
-$r8Args = @("--release", "--min-api", "21", "--lib", "$androidJar")
+$r8Args = @("--release", "--min-api", "19", "--lib", "$androidJar")
 if (Test-Path $wrapperJar) { $r8Args += @("--lib", "$wrapperJar") }
 $r8Args += @("--pg-conf", "$rules", "--pg-map-output", (Join-Path $outDir "mapping.txt"), "--output", "$dexOutDir", "$inJar")
 & java -cp $r8Jar com.android.tools.r8.R8 @r8Args
@@ -89,7 +89,9 @@ if (-not (Test-Path $dexPath)) { throw "classes.dex not generated" }
 
 # 5. zip (MANIFEST.MF + classes.dex, forward-slash entries)
 Add-Type -AssemblyName System.IO.Compression
-$outRepoDir = Join-Path (Join-Path $root "..\..\guoju-api\果果音乐") "lib"
+# guoju-api 已重构为 kele/src/guoju-api/{java,js} 双 flavor：src/main/java 是源码，产物必须落
+# kele/src/guoju-api/java/果果音乐/lib/（此前 ..\..\guoju-api 两级跳写进 src/main 孤岛路径）
+$outRepoDir = Join-Path (Join-Path $root "..\..\..\guoju-api\java\果果音乐") "lib"
 if (-not (Test-Path $outRepoDir)) { New-Item -ItemType Directory -Path $outRepoDir -Force | Out-Null }
 $jarPath = Join-Path $outRepoDir "maidongktv-spider.jar"
 if (Test-Path $jarPath) { Remove-Item $jarPath -Force }
@@ -117,3 +119,22 @@ Write-Host ""
 Write-Host "BUILD OK: $jarPath ($size bytes)"
 Write-Host "MD5: $md5"
 Write-Host "果果音乐.json ref: ./lib/maidongktv-spider.jar;md5;$md5"
+
+# 7. 自动同步 果果音乐.json 里 maidongktv 源的 jar ref md5（R8 产物含时间戳 md5 每次必变；
+#    参照 luoxueyinyue 第 7 步，原手动更新曾导致壳端 md5 校验不匹配回退旧 jar）
+$jsonPath = Join-Path $root "..\..\..\guoju-api\java\果果音乐\果果音乐.json"
+if (Test-Path $jsonPath) {
+    $jsonRaw = [System.IO.File]::ReadAllText((Resolve-Path $jsonPath).ToString())
+    $pattern = '(\./lib/maidongktv-spider\.jar;md5;)[0-9a-f]{32}'
+    $jsonNew = [regex]::Replace($jsonRaw, $pattern, ('${1}' + $md5))
+    if ($jsonNew -ne $jsonRaw) {
+        [System.IO.File]::WriteAllText((Resolve-Path $jsonPath).ToString(), $jsonNew, (New-Object System.Text.UTF8Encoding($true)))
+        Write-Host "果果音乐.json musics jar ref 已同步 -> $md5"
+    } elseif ($jsonRaw -match "maidongktv-spider\.jar;md5;$md5") {
+        Write-Host "果果音乐.json musics jar ref 已是最新 ($md5)"
+    } else {
+        Write-Warning "果果音乐.json 未包含 maidongktv-spider.jar 引用，未同步"
+    }
+} else {
+    Write-Warning "未找到 $jsonPath，未同步"
+}

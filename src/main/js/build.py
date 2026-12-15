@@ -351,6 +351,23 @@ def build_filmtvs_repo():
             ne.pop("jar", None)  # JS 源无需 jar
             entries.append(ne)
             js_count += 1
+            ext = e.get("ext")
+            refs = []
+            if isinstance(ext, str) and ext.startswith("./"):
+                refs.append(ext)
+            elif isinstance(ext, dict) or isinstance(ext, list):
+                def walk(o):
+                    if isinstance(o, str) and o.startswith("./"):
+                        refs.append(o)
+                    elif isinstance(o, dict):
+                        for v in o.values():
+                            walk(v)
+                    elif isinstance(o, list):
+                        for v in o:
+                            walk(v)
+                walk(ext)
+            for r in refs:
+                copy_dep(r)
         elif str(e.get("jar", "")).startswith("./lib/fish-18"):
             entries.append(e)
             java_count += 1

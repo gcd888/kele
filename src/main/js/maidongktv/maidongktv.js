@@ -964,6 +964,7 @@ function songItem(s) {
         vod_name: s.name,
         vod_pic: s.singerImage,
         vod_remarks: s.singer,
+        vod_tag: 'song',
     };
 }
 
@@ -1000,6 +1001,7 @@ function categoryContent(tid, pg, filter, extend) {
                     vod_name: s.name,
                     vod_pic: s.image,
                     vod_remarks: s.type,
+                    vod_tag: 'singer',
                 });
             }
         } else {

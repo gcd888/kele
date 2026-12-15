@@ -3,6 +3,12 @@
 		{
 			"name": "平台直播",
 			"type": 0,
+			"url": "https://live.zbds.top/tv/iptv4.txt",
+			"playerType": 1
+		},
+		{
+			"name": "平台直播",
+			"type": 0,
 			"url": "http://47.120.41.246:8025/vip/jar/zb.php",
 			"playerType": 1
 		},

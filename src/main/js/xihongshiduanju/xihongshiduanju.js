@@ -73,11 +73,11 @@ function devLoad() {
 }
 
 function devSave(json) {
-    try { local.set(LKEY_DEVICE, json); } catch (e) {}
+    try { local.set(LKEY_DEVICE, '', json); } catch (e) {}
 }
 
 function devRemove() {
-    try { local.delete(LKEY_DEVICE); } catch (e) {}
+    try { local.delete(LKEY_DEVICE, ''); } catch (e) {}
 }
 
 /** 设备缓存（进程级 + local 持久化双份） */
@@ -236,7 +236,11 @@ function text(url, method, body, headers) {
         headers: headers || {},
         timeout: 30000,
     };
-    if (body) opts.bodyB64 = bytesBodyB64(body);
+    if (body) {
+        opts.bodyB64 = bytesBodyB64(body);
+        // 壳 Connect 仅在 headers 含 Content-Type 时才发送 body/bodyB64，否则静默发空 body，必须兜底
+        if (!opts.headers['Content-Type'] && !opts.headers['content-type']) opts.headers['Content-Type'] = 'application/octet-stream';
+    }
     const res = req(url, opts);
     const result = res.content || '';
     log('http ' + method + ' ' + url.slice(0, 120) + ' len=' + result.length + ' cost=' + (Date.now() - t0) + 'ms');
@@ -553,7 +557,9 @@ function sleepBusy(ms) {
 
 // ============================ CDN 分段 ============================
 
-/** 取 CDN 分段字节（Range GET），返回 {bytes, total} */
+/** 取 CDN 分段字节（Range GET），返回 {bytes, total}。
+ * buffer=2：壳侧一次 JNI 返回 base64 字符串，比 buffer=1 逐字节构建 JSArray
+ * （1MB = 100 万次数组 set）在 TV 盒子上快一个数量级且无 OOM 风险。 */
 function range(url, start, end) {
     const res = req(url, {
         method: 'get',
@@ -562,12 +568,12 @@ function range(url, start, end) {
             'Accept': '*/*',
             'Range': 'bytes=' + start + '-' + end,
         },
-        buffer: 1,
+        buffer: 2,
         timeout: 30000,
     });
     const content = res.content;
     if (!content || !content.length) throw new Error('range empty');
-    const bytes = content instanceof Uint8Array ? content : Uint8Array.from(content);
+    const bytes = b64ToBytes(String(content));
     const cr = res.headers && (res.headers['content-range'] || res.headers['Content-Range']);
     let total = -1;
     if (cr) {

@@ -1,0 +1,48 @@
+{
+  "lives": [
+    {
+      "name": "📺Guovin综合",
+      "type": 0,
+      "url": "./lib/guovin.m3u",
+      "playerType": 2
+    },
+    {
+      "name": "📺zilong综合",
+      "type": 0,
+      "url": "https://ghproxy.net/https://raw.githubusercontent.com/zilong7728/Collect-IPTV/refs/heads/main/best_sorted.m3u",
+      "playerType": 2,
+      "epg": "https://live.fanmingming.cn/e.xml"
+    },
+    {
+      "name": "📺zilong快照",
+      "type": 0,
+      "url": "./lib/best_sorted.m3u",
+      "playerType": 2,
+      "epg": "https://live.fanmingming.cn/e.xml"
+    },
+    {
+      "name": "🐯虎牙一起看",
+      "type": 0,
+      "url": "./lib/huyayqk.m3u",
+      "playerType": 2,
+      "ua": "okHttp/Mod-1.5.0.0",
+      "timeout": 10
+    },
+    {
+      "name": "🐟斗鱼一起看",
+      "type": 0,
+      "url": "./lib/douyuyqk.m3u",
+      "playerType": 2,
+      "ua": "okHttp/Mod-1.5.0.0",
+      "timeout": 10
+    },
+    {
+      "name": "📺B站直播",
+      "type": 0,
+      "url": "./lib/bilibili.m3u",
+      "playerType": 2,
+      "ua": "okHttp/Mod-1.5.0.0",
+      "timeout": 10
+    }
+  ]
+}

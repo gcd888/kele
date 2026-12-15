@@ -25,6 +25,7 @@
  */
 
 import { httpGet, httpPost, bodyOf, headersOf, javaUrlEncode, vod, pageData, detailData, playData } from './muCore.js';
+import { groupsOf as cloudEngineGroups, playerContent as cloudEnginePlay, isCloudId as cloudIsCloudId } from './cloudCore.js';
 import { bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from '../lib/binutil.js';
 import cheerio from '../lib/cheerio.min.js';
 
@@ -414,7 +415,10 @@ function fishpsPatch(res, arr) {
 }
 
 // ---- Cloud 等价层 ----
-function cloudPlayGroups(links) { return []; }
+function cloudPlayGroups(links) {
+    // 云盘引擎（2026-11-24 接入）：夸克/UC/123 分享 → 展开文件清单分组；未接入盘跳过
+    try { return cloudEngineGroups(links).map(g => ({ name: g.from, url: g.url })); } catch (e) { return []; }
+}
 function cloudJoinGroups(groups, names) {
     const arr = [];
     for (const g of groups) arr.push(names ? g.name : g.url);
@@ -449,6 +453,12 @@ function cloudDetail(list) {
     return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
 }
 function cloudPlayerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链；非引擎 id 走原授权判定/透传
+    try {
+        if (cloudIsCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
     if (cloudFlagDriveType(flag)) return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
     return JSON.stringify(playData(flag, id, {}));
 }

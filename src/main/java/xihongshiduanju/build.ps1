@@ -81,9 +81,13 @@ if (-not (Test-Path $dexPath)) { throw "classes.dex not generated" }
 
 # 5. zip (MANIFEST.MF + classes.dex, forward-slash entries)
 Add-Type -AssemblyName System.IO.Compression
-$outRepoDir = Join-Path (Join-Path $root "..\..\guoju-api\果果短剧") "lib"
+# 2026-11-24 修正发布路径（对齐青果 build.ps1 算法）：$root 三次 Split-Path = kele/src，
+# 产物必须落到 kele/src/guoju-api/java/果果短剧/lib/xihongshiduanju-spider.bin（果果短剧.json
+# 的 dramas.jar 引用名），此前 ..\..\guoju-api + .jar 命名写进孤岛路径，publish 打包的
+# 永远是旧 bin（真机西红柿播放修复不生效的根因）。
+$outRepoDir = Join-Path (Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $root))) "guoju-api\java\果果短剧") "lib"
 if (-not (Test-Path $outRepoDir)) { New-Item -ItemType Directory -Path $outRepoDir -Force | Out-Null }
-$jarPath = Join-Path $outRepoDir "xihongshiduanju-spider.jar"
+$jarPath = Join-Path $outRepoDir "xihongshiduanju-spider.bin"
 if (Test-Path $jarPath) { Remove-Item $jarPath -Force }
 $fs = [System.IO.File]::Create($jarPath)
 try {
@@ -102,10 +106,24 @@ try {
     $fs.Dispose()
 }
 
-# 6. md5
+# 6. md5 + 自动回填 果果短剧.json 的 dramas.jar 引用（bin 与 json md5 必须同步，否则 App 校验 FAIL）
 $md5 = (Get-FileHash $jarPath -Algorithm MD5).Hash.ToLower()
 $size = (Get-Item $jarPath).Length
 Write-Host ""
 Write-Host "BUILD OK: $jarPath ($size bytes)"
 Write-Host "MD5: $md5"
-Write-Host "西红短剧.json ref: ./lib/xihongshiduanju-spider.jar;md5;$md5"
+$dramaJson = Join-Path (Split-Path -Parent $outRepoDir) "果果短剧.json"
+if (Test-Path $dramaJson) {
+    $content = Get-Content $dramaJson -Raw -Encoding UTF8
+    $updated = $content -replace 'xihongshiduanju-spider\.bin;md5;[0-9a-f]{32}', "xihongshiduanju-spider.bin;md5;$md5"
+    if ($updated -ne $content) {
+        Set-Content -Path $dramaJson -Value $updated -Encoding UTF8 -NoNewline
+        Write-Host "果果短剧.json 回填: ./lib/xihongshiduanju-spider.bin;md5;$md5"
+    } elseif ($content -match "xihongshiduanju-spider\.bin;md5;$md5") {
+        Write-Host "果果短剧.json 已是最新引用: $md5"
+    } else {
+        Write-Warning "果果短剧.json 未包含 xihongshiduanju-spider.bin 引用，未回填"
+    }
+} else {
+    Write-Warning "未找到 $dramaJson，未回填"
+}

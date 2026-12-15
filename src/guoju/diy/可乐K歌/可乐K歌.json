@@ -1,0 +1,17 @@
+{
+	"karaokes": [
+		{
+			"key": "kelemaidong",
+			"name": "🎤麦动K歌",
+			"type": 3,
+			"api": "./lib/maidongktv/maidongktv.js",
+			"searchable": 1,
+			"quickSearch": 1,
+			"filterable": 1,
+			"changeable": 1,
+			"playerType": 2,
+			"timeout": 45,
+			"style": "karaoke"
+		}
+	]
+}

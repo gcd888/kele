@@ -19,12 +19,14 @@
  *    XunleiPan/Pan115/GuangYa + 授权管理）不在本次 4 类移植范围：a(list)/b(list)
  *    等价于 Java 未配置网盘授权时 c(list) 空解析 → vod_play_from/url = ""；
  *  - System.nanoTime() → Date.now()+随机数（仅作 fprint 随机因子，md5 后语义等价）；
- *  - 继承的 Cloud.playerContent（网盘取流播放）未移植 → 不导出 play。
+ *  - 继承的 Cloud.playerContent（网盘取流播放）：引擎未移植，导出兜底 play（网盘 flag 提示授权
+ *    / 直链透传），2026-11-24 核实补齐与其余 extends Cloud JS 源对齐。
  *
  * 宿主依赖：req/console；lib/xhs_sign.js（md5Hex）。
  */
 
-import { httpPost, bodyOf, vod, pageData, log } from './muCore.js';
+import { httpPost, bodyOf, vod, pageData, playData, log } from './muCore.js';
+import { groupsOf as cloudEngineGroups, playerContent as cloudEnginePlay, isCloudId as cloudIsCloudId } from './cloudCore.js';
 import { md5Hex } from '../lib/xhs_sign.js';
 
 const API_BASE = 'https://vidsite.cloudseekr.com/vidsite/vs/';
@@ -95,7 +97,8 @@ function joinCate(arr) {
 // 类型后交对应 provider 解析文件清单（PlayGroup.from=分组名 / PlayGroup.url=清单）。
 // JS 未移植 provider 层 → 等价于 Java 未配置网盘授权时的空解析：分组恒空 → join 为 ""。
 function cloudGroups(links) {
-    return [];
+    // 云盘引擎（2026-11-24 接入）：夸克/UC/123 分享 → 展开文件清单分组；未接入盘跳过
+    try { return cloudEngineGroups(links); } catch (e) { return []; }
 }
 
 function playFromOf(links) {
@@ -104,6 +107,26 @@ function playFromOf(links) {
 
 function playUrlOf(links) {
     try { return cloudGroups(links).map(g => g.url).join('$$$'); } catch (e) { return ''; }
+}
+
+/** Cloud.playerContent 网盘取流引擎未移植（与 WoNiu/FishCloud 等已 JS 化源同口径）：
+ *  flag 为网盘片源 → 提示授权（Java Cloud.$host$62d5eed2b06b9d14 未授权分支同文案）；
+ *  直链片源 → 原样透传。本源 detail 网盘引擎空解析恒 play_from=""，此为壳聚合兜底。
+ *  （头注释原「不导出 play」口径作废：2026-11-24 核实补齐，与其余 extends Cloud JS 源行为对齐。） */
+function cloudPlayerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链（缓存 45min）；非引擎 id 走原授权判定/透传
+    try {
+        if (cloudIsCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        log('cloud play FAIL', e && e.message);
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
+    const PAN_TOKENS = ['quark', 'uc', 'ali', 'tianyi', 'yidong', 'baidu', 'xunlei', '115', 'pan123', 'guangya'];
+    const f = String(flag || '').toLowerCase();
+    for (let i = 0; i < PAN_TOKENS.length; i++) {
+        if (f.indexOf(PAN_TOKENS[i]) >= 0) return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
+    }
+    return JSON.stringify(playData(flag, id, {}));
 }
 
 function errDetail(msg) {
@@ -199,5 +222,14 @@ export default {
         // $host$0b14bd34f5ca9ec8（首页）/ $host$5abcbf7c29fbb7fe（翻页）→ i("0", page, key)
         const page = pg === undefined || pg === null || Number(pg) <= 1 ? '1' : String(pg);
         return columnList('0', page, key);
+    },
+
+    play(flag, id, vipFlags) {
+        try {
+            return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
     },
 };

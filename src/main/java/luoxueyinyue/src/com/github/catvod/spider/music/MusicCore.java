@@ -3763,13 +3763,12 @@ public final class MusicCore {
 
     // ============================ homeContent / categoryContent ============================
 
-    /** homeContent：all=聚合源（热歌榜 + 歌单/榜单目录）；单平台=榜单 + 热歌（netease 加歌单 tab）。 */
+    /** homeContent：all=聚合源（五平台歌单 tab，热歌榜 tab 已去——排行榜内容由壳侧常驻 Dock 承载）；单平台=榜单 + 热歌（netease 加歌单 tab）。 */
     public static String homeContent(String platform, boolean filter) {
         try {
             JSONObject result = new JSONObject();
             JSONArray classes = new JSONArray();
             if ("all".equals(platform)) {
-                classes.put(new JSONObject().put("type_id", "hot").put("type_name", "热歌榜"));
                 classes.put(new JSONObject().put("type_id", "netease").put("type_name", platformName("netease") + "歌单"));
                 classes.put(new JSONObject().put("type_id", "kugou").put("type_name", platformName("kugou") + "歌单"));
                 classes.put(new JSONObject().put("type_id", "qq").put("type_name", platformName("qq") + "歌单"));

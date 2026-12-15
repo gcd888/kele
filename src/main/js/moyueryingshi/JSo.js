@@ -25,6 +25,7 @@
 
 import cheerio from '../lib/cheerio.min.js';
 import { httpGet, bodyOf, vod, pageData, playData, javaUrlEncode, tryParse, log } from './muCore.js';
+import { groupsOf as cloudGroupsOf, playerContent as cloudPlayerContent, isCloudId } from './cloudCore.js';
 import { bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from '../lib/binutil.js';
 
 // ============================ 基础工具（merge.* 映射） ============================
@@ -432,9 +433,12 @@ function unsupportedVodObj(id) {
     return vod(str(id), '不支持的网盘类型', '', '', { vod_content: '链接: ' + str(id) });
 }
 
-/** 盘链集合 → 详情 vod（play_from/play_url = Cloud.a/b 降级映射）。 */
+/** 盘链集合 → 详情 vod（云盘引擎清单优先，未识别盘回退 Cloud.a/b 降级映射）。 */
 function buildPanVod(id, title, links, remarkSuffix, sep) {
-    const from = cloudFromUrls(links);
+    const engineGroups = cloudGroupsOf(links);
+    const from = engineGroups.length
+        ? { from: engineGroups.map(g => g.from).join('$$$'), url: engineGroups.map(g => g.url).join('$$$') }
+        : cloudFromUrls(links);
     const v = vod(id, str(title), '', links.length + remarkSuffix, {
         vod_play_from: from.from,
         vod_play_url: from.url,
@@ -524,7 +528,13 @@ export default {
     },
 
     play(flag, id, vipFlags) {
-        // Cloud.playerContent：未识别播放 id 原样 return str（Java 同路径）
+        // 云盘引擎 b64id → 取直链；旧格式原始链接 id → 透传（Java 未识别 return str 同路径）
+        try {
+            if (isCloudId(id)) return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('cloud play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
         return JSON.stringify(playData(flag, id, {}));
     },
 };

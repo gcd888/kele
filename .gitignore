@@ -23,6 +23,29 @@ demo/
 src/main/*/build/
 src/main/*/test/
 
+# 嵌套源码工程 src/main/java/<项目>/build/（旧规则只匹配一层，不生效）
+src/main/java/*/build/
+src/main/java/*/test/com/github/catvod/spider/Probe*.java
+src/main/java/*/test/com/github/catvod/spider/Debug*.java
+src/main/java/*/test/com/github/catvod/spider/CompareV5.java
+
+# muse 曲库流水线本地数据库与工作区（official_source.db 约 1GB，可重建）
+src/main/muse-pipeline/work/
+src/main/muse-pipeline/*.db
+src/main/muse-pipeline/*.db.gz
+src/main/muse-pipeline/R2
+
+# 摸鱼儿第三方反编译工作区（output/work 约 460MB、7000+ 文件，可重建）
+src/ysc/diy/摸鱼儿/work/
+src/ysc/diy/摸鱼儿/output/
+src/ysc/diy/摸鱼儿/annotated_merge/
+src/ysc/diy/摸鱼儿/*.jar
+src/ysc/diy/摸鱼儿/*.txt
+
+# 本地分析数据与 AI 工作记忆（仅本机）
+/pctest/
+/.workbuddy/
+
 # 第三方参考蓝本与抓包测试数据（不入库）
 case/
 

@@ -5,6 +5,8 @@ import android.util.Log;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.spider.maidongktv.LyricFetcher;
 import com.github.catvod.spider.maidongktv.MuseApi;
+import com.github.catvod.spider.maidongktv.MuseDatabase;
+import com.github.catvod.spider.maidongktv.MuseDb;
 import com.github.catvod.spider.maidongktv.SongGateway;
 import com.github.catvod.spider.maidongktv.ThunderDecrypt;
 
@@ -38,6 +40,23 @@ public class Maidongktv extends Spider {
     private static final String TAG = "maidongktv";
     private static final int PAGE_COUNT = 30;
     private static final String FLAG = "麦动K歌";
+
+    /**
+     * 官方分类榜单硬编码兜底（本地库未就绪时 homeContent 仍可展示）。
+     * id 为官方固定主键（2026-11-17 整库盘点），顺序=rank_type 升序（蓝图 rankPlaylists 同款）。
+     * mad-api song/get-page 按 playlist_id 过滤已探针实证（uuid 与 qq_top_N 两种格式均可用）。
+     */
+    private static final String[][] FALLBACK_RANKS = {
+            {"4f7e54dc-3ab9-4598-a11a-d06d6bf65c72", "新歌榜"},
+            {"qq_top_26", "热歌榜"},
+            {"qq_top_62", "飙升榜"},
+            {"qq_top_60", "抖音排行榜"},
+            {"qq_top_5", "内地榜"},
+            {"qq_top_59", "香港地区榜"},
+            {"qq_top_61", "台湾地区榜"},
+            {"qq_top_4", "流行指数榜"},
+            {"cfbab496-a65c-4701-881e-3652c8bf9717", "劲歌热舞"},
+    };
 
     private final MuseApi api = new MuseApi();
 
@@ -86,8 +105,43 @@ public class Maidongktv extends Spider {
         return id != null && id.length() == 36 && id.indexOf('-') > 0;
     }
 
+    /**
+     * 歌单/榜单 id：官方固定 id（qq_top_N / song_opera_playlist_xxx）或 uuid。
+     * categoryContent 里 uuid 参数只会来自 homeContent 的榜单/歌单 tab（歌手路由是固定串 "singer"）；
+     * detailContent 里 uuid 需进一步区分歌手/歌单（见 detailContent 路由）。
+     */
+    private static boolean isPlaylistId(String id) {
+        return id != null && (id.startsWith("qq_top_")
+                || id.startsWith("song_opera_")
+                || (id.length() == 36 && id.indexOf('-') > 0));
+    }
+
     private static void cacheSongs(MuseApi.Song[] songs) {
         for (MuseApi.Song s : songs) SONG_CACHE.put(s.id, s);
+    }
+
+    /** 歌单/榜单 id → {name, pic} 缓存（opera/playlist 网格输出时填充，playlistDetail 显示用）。 */
+    private static final Map<String, String[]> PLIST_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<String, String[]>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String[]> eldest) {
+                    return size() > 512;
+                }
+            });
+
+    /** 歌单网格项（opera/playlist tab 列表）。 */
+    private static JSONObject playlistItem(String[] p) throws org.json.JSONException {
+        // p = {id, name, song_count, cover}
+        PLIST_CACHE.put(p[0], new String[]{p[1], p[3]});
+        JSONObject v = new JSONObject();
+        v.put("vod_id", p[0]);
+        v.put("vod_name", p[1]);
+        v.put("vod_pic", p[3]);
+        v.put("vod_remarks", p[2] + "首");
+        // 卡片类型显式标注（壳端网格路由用；mad-api 歌曲卡 vod_id 也可能是 UUID 曲库 id，
+        // 壳不得再用「36 位含 -」启发式判歌单，以下发 vod_tag 为准）
+        v.put("vod_tag", "playlist");
+        return v;
     }
 
     private static JSONObject songItem(MuseApi.Song s) throws org.json.JSONException {
@@ -96,6 +150,7 @@ public class Maidongktv extends Spider {
         v.put("vod_name", s.name);
         v.put("vod_pic", s.singerImage);
         v.put("vod_remarks", s.singer);
+        v.put("vod_tag", "song");
         return v;
     }
 
@@ -104,11 +159,32 @@ public class Maidongktv extends Spider {
     @Override
     public String homeContent(boolean filter) {
         try {
+            // 惰性触发本地曲库就绪（后台版本检查/整库下载，不阻塞本次请求）
+            MuseDb.ensureReady(mContext);
             JSONObject result = new JSONObject();
             JSONArray classes = new JSONArray();
-            classes.put(new JSONObject().put("type_id", "hot").put("type_name", "热门歌曲"));
-            classes.put(new JSONObject().put("type_id", "new").put("type_name", "新歌推荐"));
-            classes.put(new JSONObject().put("type_id", "singer").put("type_name", "歌手"));
+            // 官方分类榜单（本地库 rankPlaylists 优先——官方排序与歌数实时；
+            // 未就绪时用硬编码兜底：官方固定主键，mad-api playlist_id 过滤可用）
+            boolean ranked = false;
+            MuseDatabase db = MuseDb.db();
+            if (db != null) {
+                try {
+                    for (String[] r : db.rankPlaylists()) {
+                        classes.put(new JSONObject().put("type_id", r[0]).put("type_name", r[1]));
+                    }
+                    ranked = classes.length() > 0;
+                } catch (Exception e) {
+                    Log.w(TAG, "rankPlaylists FAIL: " + e);
+                }
+            }
+            if (!ranked) {
+                for (String[] r : FALLBACK_RANKS) {
+                    classes.put(new JSONObject().put("type_id", r[0]).put("type_name", r[1]));
+                }
+            }
+            // 二级入口：戏曲（19 剧种）/ 歌单（248 分类歌单），走本地库（未就绪时 categoryContent 空列表降级）
+            classes.put(new JSONObject().put("type_id", "opera").put("type_name", "戏曲"));
+            classes.put(new JSONObject().put("type_id", "playlist").put("type_name", "歌单"));
             result.put("class", classes);
             return result.toString();
         } catch (Exception e) {
@@ -120,14 +196,52 @@ public class Maidongktv extends Spider {
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) {
         try {
+            MuseDb.ensureReady(mContext);
             int page = 1;
             try { page = Integer.parseInt(pg); } catch (Exception ignored) {}
             if (page < 1) page = 1;
 
             JSONArray list = new JSONArray();
             int returned;
-            if ("singer".equals(tid)) {
-                MuseApi.Singer[] singers = api.getSingers("", page, PAGE_COUNT);
+            if ("opera".equals(tid)) {
+                // 戏曲 19 剧种歌单网格（本地库）
+                MuseDatabase db = MuseDb.db();
+                if (db != null) {
+                    for (String[] p : db.tagGroupPlaylists("戏曲")) list.put(playlistItem(p));
+                }
+                returned = list.length();
+            } else if ("playlist".equals(tid)) {
+                // 248 分类歌单网格（本地库分页）
+                MuseDatabase db = MuseDb.db();
+                if (db != null) {
+                    for (String[] p : db.categoryPlaylists((page - 1) * PAGE_COUNT, PAGE_COUNT)) {
+                        list.put(playlistItem(p));
+                    }
+                }
+                returned = list.length();
+            } else if (isPlaylistId(tid)) {
+                // 官方榜/歌单歌曲：mad-api 实时拉（官方最新排序，已探针实证），
+                // 失败/空回退本地库（曲库每日一更，兜底数据前一天为最新）
+                MuseApi.Song[] songs = new MuseApi.Song[0];
+                try {
+                    songs = api.getSongsByPlaylist(tid, page, PAGE_COUNT);
+                } catch (Exception e) {
+                    Log.w(TAG, "getSongsByPlaylist FAIL " + tid + ": " + e);
+                }
+                if (songs.length == 0) {
+                    MuseDatabase db = MuseDb.db();
+                    if (db != null) {
+                        songs = db.songsInPlaylist(tid, (page - 1) * PAGE_COUNT, PAGE_COUNT)
+                                .toArray(new MuseApi.Song[0]);
+                    }
+                }
+                cacheSongs(songs);
+                returned = songs.length;
+                for (MuseApi.Song s : songs) list.put(songItem(s));
+            } else if ("singer".equals(tid)) {
+                // 歌星键盘搜索：壳端 extend 传 keyword（2026-11-26 二级页键盘）
+                String singerKeyword = extend == null ? "" : extend.get("keyword");
+                MuseApi.Singer[] singers = api.getSingers(singerKeyword == null ? "" : singerKeyword, page, PAGE_COUNT);
                 returned = singers.length;
                 for (MuseApi.Singer s : singers) {
                     SINGER_CACHE.put(s.id, s);
@@ -136,15 +250,22 @@ public class Maidongktv extends Spider {
                     v.put("vod_name", s.name);
                     v.put("vod_pic", s.image);
                     v.put("vod_remarks", s.type);
+                    v.put("vod_tag", "singer");
                     list.put(v);
                 }
             } else {
-                MuseApi.Song[] songs = api.getSongs(page, PAGE_COUNT);
-                returned = songs.length;
-                for (MuseApi.Song s : songs) {
-                    SONG_CACHE.put(s.id, s);
-                    list.put(songItem(s));
+                // hot / new：本地库推荐序优先，未就绪走 mad-api 热门分页
+                MuseApi.Song[] songs = new MuseApi.Song[0];
+                MuseDatabase db = MuseDb.db();
+                if (db != null) {
+                    songs = db.hotSongs((page - 1) * PAGE_COUNT, PAGE_COUNT).toArray(new MuseApi.Song[0]);
                 }
+                if (songs.length == 0) {
+                    songs = api.getSongs(page, PAGE_COUNT);
+                }
+                cacheSongs(songs);
+                returned = songs.length;
+                for (MuseApi.Song s : songs) list.put(songItem(s));
             }
             JSONObject result = new JSONObject();
             result.put("page", page);
@@ -171,19 +292,37 @@ public class Maidongktv extends Spider {
         try {
             String keyword = key == null ? "" : key.trim();
             if (keyword.isEmpty()) return "{\"list\":[]}";
+            MuseDb.ensureReady(mContext);
             int page = 1;
             try { page = Integer.parseInt(pg); } catch (Exception ignored) {}
             if (page < 1) page = 1;
 
-            MuseApi.Song[] songs = api.getSongs(keyword, page, PAGE_COUNT);
             JSONArray list = new JSONArray();
-            for (MuseApi.Song s : songs) {
-                SONG_CACHE.put(s.id, s);
-                list.put(songItem(s));
+            int returned;
+            // 本地库优先：70 万首秒查（拼音首字母/全拼/中文子串）且不依赖网络；
+            // 未就绪或 0 命中（曲库每日一更，可能有当日新歌）→ mad-api 兜底
+            MuseApi.Song[] songs = new MuseApi.Song[0];
+            boolean localSearched = false;
+            MuseDatabase db = MuseDb.db();
+            if (db != null) {
+                try {
+                    songs = db.searchSongs(keyword, (page - 1) * PAGE_COUNT, PAGE_COUNT)
+                            .toArray(new MuseApi.Song[0]);
+                    localSearched = true;
+                } catch (Exception e) {
+                    Log.w(TAG, "local search FAIL: " + e);
+                }
             }
+            if (songs.length == 0
+                    && (!localSearched || page == 1 && db != null && db.searchSongsCount(keyword) == 0)) {
+                songs = api.getSongs(keyword, page, PAGE_COUNT);
+            }
+            cacheSongs(songs);
+            returned = songs.length;
+            for (MuseApi.Song s : songs) list.put(songItem(s));
             JSONObject result = new JSONObject();
             result.put("page", page);
-            result.put("pagecount", songs.length < PAGE_COUNT ? page : page + 1);
+            result.put("pagecount", returned < PAGE_COUNT ? page : page + 1);
             result.put("limit", PAGE_COUNT);
             result.put("total", list.length());
             result.put("list", list);
@@ -245,7 +384,20 @@ public class Maidongktv extends Spider {
         if (ids == null || ids.isEmpty()) return "";
         String id = ids.get(0);
         try {
-            JSONObject v = isSingerId(id) ? singerDetail(id) : songDetail(id);
+            JSONObject v;
+            if (id.matches("\\d+")) {
+                v = songDetail(id);
+            } else if (id.startsWith("qq_top_") || id.startsWith("song_opera_")) {
+                // 官方固定歌单 id（榜单 qq_top_N / 戏曲 song_opera_playlist_xxx）
+                v = playlistDetail(id);
+            } else if (SINGER_CACHE.containsKey(id)) {
+                v = singerDetail(id);
+            } else if (MuseDb.db() != null && MuseDb.db().isPlaylist(id)) {
+                // uuid 歌单（劲歌热舞/新歌榜/分类歌单）
+                v = playlistDetail(id);
+            } else {
+                v = singerDetail(id);
+            }
             JSONObject root = new JSONObject();
             root.put("list", new JSONArray().put(v));
             return root.toString();
@@ -305,6 +457,75 @@ public class Maidongktv extends Spider {
         return v;
     }
 
+    /**
+     * 歌单/榜单详情：展开歌单歌曲全集数（与歌手详情同构）。
+     * 本地库全量翻页优先（曲库每日一更，最多差一天），mad-api 实时兜底。
+     */
+    private JSONObject playlistDetail(String playlistId) throws Exception {
+        String name = "";
+        String pic = "";
+        String[] cached = PLIST_CACHE.get(playlistId);
+        if (cached != null) {
+            name = cached[0];
+            pic = cached[1];
+        }
+        StringBuilder play = new StringBuilder();
+        int total = 0;
+
+        MuseDatabase db = MuseDb.db();
+        if (db != null) {
+            try {
+                if (name.isEmpty()) {
+                    String[] info = db.playlistInfo(playlistId);
+                    if (info != null) {
+                        name = info[0];
+                        pic = pic.isEmpty() ? info[1] : pic;
+                    }
+                }
+                int count = db.songsInPlaylistCount(playlistId);
+                final int PAGE = 50;
+                for (int offset = 0; offset < count && offset < 1000; offset += PAGE) {
+                    for (MuseApi.Song s : db.songsInPlaylist(playlistId, offset, PAGE)) {
+                        appendPlaySong(play, s);
+                        total++;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "playlistDetail local FAIL " + playlistId + ": " + e);
+            }
+        }
+        if (total == 0) {
+            // mad-api 兜底（本地库未就绪/歌单未收录）
+            int page = 1;
+            final int PAGE = 50, MAX_PAGES = 10;
+            while (page <= MAX_PAGES) {
+                MuseApi.Song[] songs = api.getSongsByPlaylist(playlistId, page, PAGE);
+                if (songs.length == 0) break;
+                cacheSongs(songs);
+                for (MuseApi.Song s : songs) appendPlaySong(play, s);
+                total += songs.length;
+                if (songs.length < PAGE) break;
+                page++;
+            }
+        }
+
+        JSONObject v = new JSONObject();
+        v.put("vod_id", playlistId);
+        v.put("vod_name", name.isEmpty() ? playlistId : name);
+        v.put("vod_pic", pic);
+        v.put("vod_remarks", total + "首");
+        v.put("vod_play_from", FLAG);
+        v.put("vod_play_url", play.toString());
+        return v;
+    }
+
+    /** 详情页集数串拼接（歌名$id，分隔符防污染转全角）。 */
+    private static void appendPlaySong(StringBuilder play, MuseApi.Song s) {
+        if (play.length() > 0) play.append("#");
+        String epName = s.name.replace("#", "＃").replace("$", "＄");
+        play.append(epName).append("$").append(s.id);
+    }
+
     // ============================ 播放 ============================
 
     @Override
@@ -335,6 +556,9 @@ public class Maidongktv extends Spider {
             result.put("lyric", song == null ? "" : LyricFetcher.fetch(song.name, song.singer));
             result.put("klyric", "");
             result.put("accompany", "");
+            // 伴奏可用标志（mad-api/本地库下发，>0=有伴奏）：壳按它显隐「伴唱」按钮——
+            // 麦动 TS 为双音轨（原唱+伴奏 mp2），平台源歌曲无伴奏音轨时不显示
+            result.put("accomp", song == null ? 1 : song.accomp > 0 ? 1 : 0);
             // multi：TS 为双音轨结构（ffprobe 实测 1 视频 + 2 条 mp2 stereo，第 1 条=原唱、
             // 第 2 条=伴奏，能量曲线 20-50s 人声段 track1 显著高于 track2），壳 multi 模式
             // selectTrack 切音轨（原唱=第 1 条、伴奏=最后 1 条），默认播第 1 条=原唱 ✓

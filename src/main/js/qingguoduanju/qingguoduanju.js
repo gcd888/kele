@@ -21,7 +21,10 @@
  *  - Thread.sleep → sleepBusy（重试窗口短占用）；
  *  - org.json → safeParse（19 位 vod_id/vid 大整数精度保护）；
  *  - 弹幕窗间 Thread.sleep(300+rand*200) 节流删除（与已完成移植 xihongshiduanju.js 同口径：
- *    同步 busy-wait 会阻塞壳线程，上游 HTTP 延迟天然形成窗间隔）。
+ *    同步 busy-wait 会阻塞壳线程，上游 HTTP 延迟天然形成窗间隔）；
+ *  - 宿主 HTTP 异步化（2026-12-02，新壳 gjc_engine spider_runtime _http 恒返回 Promise）：
+ *    req 调用点全部 await，调用链 async 化至 spider 入口（init/home 无 IO 保持同步）。
+ *    旧壳同步执行模型不再兼容（自家资产改造拍板，见架构文档 §4.1 执行模型）。
  *
  * 宿主依赖：req/local/getProxy/console；lib/crypto-js.js、lib/pako.js、lib/binutil.js、
  *           lib/sm3.js、lib/xhs_sign.js、lib/qg_sign.js、lib/qg_account.js。
@@ -32,12 +35,14 @@ import '../lib/pako.js';
 import {
     safeParse,
     bytesToHex, bytesToB64, b64ToBytes,
-    utf8ToBytes, u32read, be64read, be32,
+    utf8ToBytes, u32read, be64read, be32, be32read,
+    randomBytes,
 } from '../lib/binutil.js';
 import {
     md5Bytes, deriveKey,
     dmGorgonSeed, dmGorgon, dmLadon, dmArgus,
     aesCtrDecrypt, bytesToBigIntBE,
+    argusSign, ladon, md5Hex,
 } from '../lib/xhs_sign.js';
 import qg from './qg_sign.js';
 import { handle as accountHandle } from './qg_account.js';
@@ -80,39 +85,45 @@ function bytesBodyB64(bytes) {
     return bytesToB64(bytes);
 }
 
-function text(url, method, body, headers) {
+async function text(url, method, body, headers) {
     const t0 = Date.now();
     const opts = {
         method: String(method || 'get').toLowerCase(),
         headers: Object.assign({ 'User-Agent': VIDEO_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' }, headers || {}),
         timeout: 30000,
     };
-    if (body && body.length > 0) opts.bodyB64 = bytesBodyB64(body);
-    const res = req(url, opts);
+    if (body && body.length > 0) {
+        opts.bodyB64 = bytesBodyB64(body);
+        // 壳 Connect 仅在 headers 含 Content-Type 时才发送 body/bodyB64，否则静默发空 body，必须兜底
+        if (!opts.headers['Content-Type'] && !opts.headers['content-type']) opts.headers['Content-Type'] = 'application/octet-stream';
+    }
+    const res = await req(url, opts);
     const result = res.content || '';
     log('http ' + method + ' ' + url.slice(0, 150) + ' len=' + result.length + ' cost=' + (Date.now() - t0) + 'ms');
     return result;
 }
 
-function textGet(url) {
+async function textGet(url) {
     return text(url, 'GET', null, null);
 }
 
-/** 取 CDN 分段字节，返回 {bytes, total}（total 来自 Content-Range 回填）。 */
-function range(url, start, end) {
-    const res = req(url, {
+/** 取 CDN 分段字节，返回 {bytes, total}（total 来自 Content-Range 回填）。
+ * buffer=2：壳侧一次 JNI 返回 base64 字符串，比 buffer=1 逐字节构建 JSArray
+ * （1MB = 100 万次数组 set、8MB 兜底 = 800 万次）在 TV 盒子上快一个数量级且无 OOM 风险。 */
+async function range(url, start, end) {
+    const res = await req(url, {
         method: 'get',
         headers: {
             'User-Agent': VIDEO_UA,
             'Accept': '*/*',
             'Range': 'bytes=' + start + '-' + end,
         },
-        buffer: 1,
+        buffer: 2,
         timeout: 30000,
     });
     const content = res.content;
     if (!content || !content.length) throw new Error('range http >=400 or empty');
-    const bytes = content instanceof Uint8Array ? content : Uint8Array.from(content);
+    const bytes = b64ToBytes(String(content));
     const cr = res.headers && (res.headers['content-range'] || res.headers['Content-Range']);
     let total = -1;
     if (cr) {
@@ -165,8 +176,8 @@ function extractRouter(html) {
     throw new Error('router data unbalanced');
 }
 
-function router(url) {
-    return extractRouter(textGet(url)).loaderData;
+async function router(url) {
+    return extractRouter(await textGet(url)).loaderData;
 }
 
 // ============================ superguoguo 免签面（bookmall/tab 首页 + H5 详情） ============================
@@ -208,8 +219,8 @@ function scanBalanced(s, at) {
  * H5 album-share SSR 详情（superguoguo 主路）：一次拿 series_data 元数据 + chapter_ids 全集 vid。
  * 返回 {sd: series_data 对象, vids: chapter_ids 数组}。
  */
-function h5Album(seriesId) {
-    const html = text(H5_ALBUM_URL + '?video_id=' + seriesId, 'GET', null, { 'User-Agent': H5_UA });
+async function h5Album(seriesId) {
+    const html = await text(H5_ALBUM_URL + '?video_id=' + seriesId, 'GET', null, { 'User-Agent': H5_UA });
     if (!html) throw new Error('H5 空响应');
     const s = unescapeHtml(html);
     const at = s.indexOf('"series_data"');
@@ -287,17 +298,17 @@ function cards(rows) {
 }
 
 /** 官网分类页（热播）。 */
-function home(page) {
+async function home(page) {
     const url = SITE + '/category?tab=1&sort_type=1' + (page > 1 ? '&page=' + page : '');
-    return parseCategoryPage(router(url), page);
+    return parseCategoryPage(await router(url), page);
 }
 
 /** 影视类型分类页（真人剧/漫剧/AI剧）：/category/{type}[/{slug}]?page=N，slug=路径式筛选（官网实测路由）。 */
-function typeCategoryPage(type, slug, page) {
+async function typeCategoryPage(type, slug, page) {
     let url = SITE + '/category/' + type;
     if (slug) url += '/' + slug;
     if (page > 1) url += '?page=' + page;
-    return parseCategoryPage(router(url), page);
+    return parseCategoryPage(await router(url), page);
 }
 
 /** 分类页 loaderData 公共解析：key 兼容 category_page / category_$，列表取 recommendList。 */
@@ -326,14 +337,14 @@ function keysOf(o) {
  *  改走官网前端同款 JSON 接口：GET /api/search/result?aid=8662&query=<kw>&pageNum=<page>
  *  实测无需 msToken/a_bogus 签名（普通 UA 即可）；返回 searchList[].video_data 与分类页卡片同构，复用 cards()。
  *  接口有频控（连续请求返回 {"code":"upstream_unavailable"}），无数据时退避重试一次。 */
-function searchPage(keyword, page) {
+async function searchPage(keyword, page) {
     const url = SITE + '/api/search/result?aid=8662&query=' + enc(keyword)
         + (page > 1 ? '&pageNum=' + page : '');
     let json = null;
     for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) sleepBusy(600);
         try {
-            const cand = safeParse(textGet(url));
+            const cand = safeParse(await textGet(url));
             if (cand.searchList) {
                 json = cand;
                 break;
@@ -359,8 +370,8 @@ function searchPage(keyword, page) {
 
 /** 漫剧榜：数据在 <script data-fn-name="r|mergeLoaderData" data-fn-args="..."> 属性里（蓝本 ComicRank.parse）。
  *  注意：r 标签里 name 与 args 之间可能隔着 data-script-src 等属性，必须按整标签分别提取两个属性。 */
-function rankPage(page) {
-    const html = textGet(SITE + '/rank/hot-comic-drama?page=' + page);
+async function rankPage(page) {
+    const html = await textGet(SITE + '/rank/hot-comic-drama?page=' + page);
     const tagRe = /<script[^>]*>/g;
     const nameRe = /data-fn-name=(["'])([^"']*)\1/;
     const argsRe = /data-fn-args=(["'])([\s\S]*?)\1(?=[\s>])/;
@@ -531,14 +542,14 @@ function uuidLocal() {
 
 /** 持续空响应（设备软拒特征）时强制重新注册匿名设备（tsukiyo PR#30 思路：
  *  未注册设备是空响应根因，随机轮换治标不治本；重注册走 device_register 并持久化覆盖旧文件）。 */
-function rotatePlayerDevice() {
+async function rotatePlayerDevice() {
     try {
-        appDevice(true);
+        await appDevice(true);
     } catch (t) {
         log('rotatePlayerDevice 重注册失败: ' + t);
     }
     playerCdid = uuidLocal();
-    const dev = appDevice(false);
+    const dev = await appDevice(false);
     log('rotatePlayerDevice 已重注册播放设备 ' + dev.device_id);
 }
 
@@ -576,9 +587,16 @@ function playbackValues(dev, cdid) {
     return values;
 }
 
-/** 签名播放请求头（蓝图 Signer.signPlayback 口径，body=null 为 GET 口径）。 */
-function playbackHeaders(query, body, ts, ticket, url, deviceId) {
-    const random = Math.floor(qg.hooks.rand() * 65536);
+/** 签名播放请求头（tsukiyo 2026-11-11 PR#269c6d8 真签名口径，body=null 为 GET 口径）。
+ * 2026-11-11 上游开启真签名校验：占位 x-argus/x-ladon + 伪造 x-gorgon/x-helios/x-medusa
+ * 同现的播放请求在播放模型接口 200+0 字节静默丢弃（注册/搜索/详情不受影响）。
+ * 与青果 java 版 playbackHeaders/playerArgus/playerLadon 1:1：
+ * 551 bean（argusSign，aid=8662）+ 34 轮 ARX（ladon，LICENSE_ID=1611921764）；
+ * x-khronos/x-argus/x-ladon 的 ts 一律取 ticket/1000（与 URL _rticket 同源）；
+ * stub 为 body 小写 md5 hex（GET 无 body 时 argus bean 走 sm3(16 零字节)）。 */
+function playbackHeaders(query, body, ticket, deviceId) {
+    const ts = Math.floor(ticket / 1000);
+    const stub = body != null && body.length > 0 ? md5Hex(body) : '';
     const headers = {};
     headers['User-Agent'] = PLAYER_UA;
     headers['Accept'] = 'application/json; charset=utf-8,application/x-protobuf';
@@ -586,14 +604,11 @@ function playbackHeaders(query, body, ts, ticket, url, deviceId) {
     headers['sdk-version'] = '2';
     headers['x-xs-from-web'] = '0';
     headers['x-khronos'] = String(ts);
-    headers['x-ladon'] = bytesToB64(be32(ts));
-    headers['x-argus'] = bytesToB64(qg.le32(ts));
-    headers['x-gorgon'] = qg.xGorgon(query, body, ts, random);
-    headers['x-helios'] = qg.helios(ts);
-    headers['x-medusa'] = qg.buildMedusa(url, body, ts, deviceId);
-    if (body != null) {
+    headers['x-ladon'] = ladon(ts, '1611921764', '8662', randomBytes(4));
+    headers['x-argus'] = argusSign(query, stub, ts, 8662, deviceId, '', Math.floor(qg.hooks.rand() * 0x7fffffff));
+    if (stub) {
         headers['Content-Type'] = 'application/json; charset=utf-8';
-        headers['x-ss-stub'] = qg.md5HexUpper(body);
+        headers['x-ss-stub'] = stub;
     }
     return headers;
 }
@@ -604,7 +619,7 @@ function playbackHeaders(query, body, ts, ticket, url, deviceId) {
  * 本接口为 GET + 全套签名，video_id 等参数参与签名。响应 rows[vid].video_model 与
  * 旧接口 entry 同构，返回含 video_model 的 entry JSON；失败返回 null。
  */
-function videoTabModel(vid, dev, cdid) {
+async function videoTabModel(vid, dev, cdid) {
     const values = playbackValues(dev, cdid);
     values.video_id = vid;
     values.video_id_type = '0';
@@ -628,9 +643,9 @@ function videoTabModel(vid, dev, cdid) {
     }
     if (query == null) throw new Error('video_tab 签名分支抖动失败（128 次）');
     const url = VIDEO_TAB_URL + '?' + query;
-    const headers = playbackHeaders(query, null, ts, ticket, url, dev.device_id);
+    const headers = playbackHeaders(query, null, ticket, dev.device_id);
     if (dev.cookie) headers['Cookie'] = dev.cookie;
-    const respText = text(url, 'GET', null, headers).trim();
+    const respText = (await text(url, 'GET', null, headers)).trim();
     log('video_tab respLen=' + respText.length + ' head=' + respText.substring(0, Math.min(120, respText.length)).replace(/\s+/g, ' '));
     if (!respText) return null;
     const root = safeParse(respText);
@@ -681,7 +696,7 @@ function streamCachePut(vid, si) {
 }
 
 /** 取流（主路 video_tab，3 次重试；兜底 /novel/player POST，5 次重试）。 */
-function stream(vidRaw) {
+async function stream(vidRaw) {
     // 兼容旧配置里 proxy://do=play&...&vid=xxx 形式的分集 id：服务端只认纯数字 vid
     let vid = vidRaw;
     if (vid != null && vid.indexOf('vid=') >= 0) {
@@ -724,10 +739,10 @@ function stream(vidRaw) {
     for (let attempt = 1; attempt <= 3 && tabEntry == null; attempt++) {
         if (attempt > 1) sleepBusy(600);
         try {
-            tabEntry = videoTabModel(vid, appDevice(false), playerCdid);
+            tabEntry = await videoTabModel(vid, await appDevice(false), playerCdid);
         } catch (t) {
             log('video_tab attempt#' + attempt + ' FAIL : ' + t);
-            if (attempt === 2) rotatePlayerDevice();
+            if (attempt === 2) await rotatePlayerDevice();
         }
     }
     if (tabEntry != null) {
@@ -737,7 +752,7 @@ function stream(vidRaw) {
         let lastErr = null;
         for (let attempt = 1; attempt <= 5 && resp == null; attempt++) {
             if (attempt > 1) sleepBusy(attempt === 2 ? 600 : attempt === 3 ? 900 : attempt === 4 ? 900 : 1200);
-            const dev = appDevice(false);
+            const dev = await appDevice(false);
             const values = playbackValues(dev, playerCdid);
             // 蓝图 PR#71 signPlayback：每次尝试重抖 _rticket 凑 branch 0（POST 分支带 body MD5），
             // 全量签名头绑定最终 query+body+设备身份；重试即重新签名。
@@ -754,15 +769,15 @@ function stream(vidRaw) {
             }
             if (query == null) throw new Error('播放签名分支抖动失败（128 次）');
             const url = V1_URL + '?' + query;
-            const headers = playbackHeaders(query, body, ts, ticket, url, dev.device_id);
+            const headers = playbackHeaders(query, body, ticket, dev.device_id);
             if (dev.cookie) headers['Cookie'] = dev.cookie;
-            const respText = text(url, 'POST', body, headers).trim();
+            const respText = (await text(url, 'POST', body, headers)).trim();
             log('v1 http attempt#' + attempt + ' respLen=' + respText.length
                 + ' head=' + respText.substring(0, Math.min(120, respText.length)).replace(/\s+/g, ' '));
             if (!respText) {
                 lastErr = '播放接口返回空响应';
                 // 对齐 tsukiyo PR#30：首次空响应保持同一身份重试；再次空响应才重注册一次（设备软拒特征）
-                if (attempt === 2) rotatePlayerDevice();
+                if (attempt === 2) await rotatePlayerDevice();
                 continue;
             }
             try {
@@ -814,7 +829,7 @@ function stream(vidRaw) {
     if (fallbackUrl == null || fallbackUrl.indexOf('https://') !== 0) {
         throw new Error('fallback_api 缺失或非 https: ' + (fallbackUrl == null ? '(null)' : fallbackUrl.substring(0, Math.min(80, fallbackUrl.length))));
     }
-    const fbResp = safeParse(textGet(fallbackUrl));
+    const fbResp = safeParse(await textGet(fallbackUrl));
     const info = fbResp.video_info && typeof fbResp.video_info === 'object' ? fbResp.video_info.data : null;
     if (info == null) throw new Error('fallback video_info.data missing');
     const videoList = info.video_list;
@@ -925,11 +940,11 @@ function countOf(d, at, limit) {
 const preparedCache = {};
 const preparedOrder = [];
 
-function prepareFor(vid, si, total, firstBody) {
+async function prepareFor(vid, si, total, firstBody) {
     if (preparedCache[vid]) return preparedCache[vid];
     let headerBody = firstBody;
     if (!headerBody || !headerBody.length) {
-        const r = range(si.url, 0, Math.max(HEADER_HINT, total) - 1);
+        const r = await range(si.url, 0, Math.max(HEADER_HINT, total) - 1);
         headerBody = r.bytes;
     }
     const p = prepare(headerBody, si.key);
@@ -947,7 +962,19 @@ function prepare(data, key) {
     if (!key) return { header: new Uint8Array(0), samples: [] };
     // ftyp 之后紧跟 moov（蓝本 box(data, data.u32(0))）
     const moov = boxOf(data, u32read(data, 0), data.length);
-    if (!moov || moov.type !== 'moov') throw new Error('视频索引不完整');
+    if (!moov || moov.type !== 'moov') {
+        // 诊断：打出前几个顶层 box（size/type），定位 moov 缺失原因（faststart 与否/布局漂移）
+        let dbg = 'len=' + data.length + ' head=';
+        for (let i = 0; i < 16 && i < data.length; i++) dbg += (data[i] < 16 ? '0' : '') + data[i].toString(16);
+        let walk = '';
+        for (let at = 0, n = 0; at + 8 <= data.length && n < 6; n++) {
+            const b = boxOf(data, at, data.length);
+            if (!b) { walk += ' @' + at + '=bad'; break; }
+            walk += ' @' + at + '=' + ascii4(data, at + 4) + '(' + b.end - b.start + ')';
+            at = b.end;
+        }
+        throw new Error('视频索引不完整 [dbg ' + dbg + ' |' + walk + ' ]');
+    }
 
     const samples = [];
     const header = data.slice();
@@ -1134,7 +1161,7 @@ const REG_URL = 'https://log5-applog-lf.fqnovel.com/service/2/device_register/'
     + '?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1';
 
 /** 组参 → 抖动 ticket 凑 branch 0 → 全套签名 → GET；返回响应 JSON。 */
-function appSearchRequest(values, deviceId) {
+async function appSearchRequest(values, deviceId) {
     const now = qg.hooks.now();
     const ts = Math.floor(now / 1000);
     let ticket = now;
@@ -1166,7 +1193,7 @@ function appSearchRequest(values, deviceId) {
     headers['x-helios'] = qg.helios(ts);
     headers['x-medusa'] = qg.buildMedusa(url, null, ts, deviceId);
     headers['x-tt-dt'] = '';
-    const resp = text(url, 'GET', null, headers).trim();
+    const resp = (await text(url, 'GET', null, headers)).trim();
     if (!resp) throw new Error('空响应（设备失效特征）');
     let json;
     try {
@@ -1221,7 +1248,7 @@ const appSearchCache = {};
 const APP_SEARCH_TTL = 5 * 60 * 1000;
 
 /** App 端搜索整页：顺序回放 1..page 取 cursor（缓存命中跳过），设备失效空响应时重注册重试一次。 */
-function appSearchPage(keyword, page) {
+async function appSearchPage(keyword, page) {
     let result = null;
     let searchId = null;
     let passback = null;
@@ -1235,12 +1262,12 @@ function appSearchPage(keyword, page) {
             continue;
         }
         try {
-            result = appSearchOnce(keyword, p, searchId, passback);
+            result = await appSearchOnce(keyword, p, searchId, passback);
         } catch (e) {
             if (e && e.message && String(e.message).indexOf('空响应') >= 0) {
                 log('app search 设备失效，重新注册后重试 page=' + p);
-                const dev = appDevice(true);
-                result = appSearchOnce(keyword, p, searchId, passback, dev);
+                const dev = await appDevice(true);
+                result = await appSearchOnce(keyword, p, searchId, passback, dev);
             } else {
                 throw e;
             }
@@ -1253,8 +1280,8 @@ function appSearchPage(keyword, page) {
     return result;
 }
 
-function appSearchOnce(keyword, page, searchId, passback, devArg) {
-    const dev = devArg || appDevice(false);
+async function appSearchOnce(keyword, page, searchId, passback, devArg) {
+    const dev = devArg || await appDevice(false);
     log('app search begin kw=[' + keyword + '] page=' + page);
     const values = qg.appDeviceParams(dev.install_id, dev.device_id);
     values.query = keyword;
@@ -1266,7 +1293,7 @@ function appSearchOnce(keyword, page, searchId, passback, devArg) {
     values.user_is_login = '0';
     if (searchId != null && searchId) values.search_id = searchId;
     if (passback != null && passback) values.passback = passback;
-    const resp = appSearchRequest(values, dev.device_id);
+    const resp = await appSearchRequest(values, dev.device_id);
     const data = resp.data;
     let tabs = resp.search_tabs;
     if (tabs == null && data != null) tabs = data.search_tabs;
@@ -1416,10 +1443,10 @@ function captureRegisterCookie(headers) {
 }
 
 /** 匿名注册设备，返回 {device_id, install_id, cookie}；全 0/缺失表示被拒。 */
-function registerDevice() {
+async function registerDevice() {
     const now = qg.hooks.now();
     const body = registerPayload(now);
-    const res = req(REG_URL, {
+    const res = await req(REG_URL, {
         method: 'post',
         headers: {
             'User-Agent': APP_UA,
@@ -1453,7 +1480,7 @@ function registerDevice() {
 }
 
 /** App 搜索/播放设备身份：模块缓存 + local 持久化（qg_device），force 时强制重新注册。 */
-function appDevice(force) {
+async function appDevice(force) {
     if (!force && appDeviceIds != null) return appDeviceIds;
     if (!force) {
         try {
@@ -1469,10 +1496,10 @@ function appDevice(force) {
             }
         } catch (ignore) {}
     }
-    const reg = registerDevice();
+    const reg = await registerDevice();
     appDeviceIds = reg;
     try {
-        local.set(LKEY_DEVICE, JSON.stringify({
+        local.set(LKEY_DEVICE, '', JSON.stringify({
             device_id: reg.device_id,
             install_id: reg.install_id,
             cookie: reg.cookie || '',
@@ -1505,7 +1532,7 @@ function dmProxyUrl(vid) {
 
 /** 弹幕评论列表单窗请求（POST /novel/commentapi/comment/list/{vid}/v1/，全套签名头）。
  *  query 参数 TreeMap 字典序（Java TreeMap 口径，签名绑定 query 字节序）。 */
-function dmCommentWindow(vid, bookId, startMs, durationMs, cursor) {
+async function dmCommentWindow(vid, bookId, startMs, durationMs, cursor) {
     const business = {
         book_id: bookId,
         start_offset_time: startMs,
@@ -1573,7 +1600,7 @@ function dmCommentWindow(vid, bookId, startMs, durationMs, cursor) {
         'X-Argus': dmArgus(encoded, '', Math.floor(now / 1000), argusRandom, signCount),
         'X-Ladon': dmLadon(Math.floor(now / 1000), new Uint8Array(nonce.slice(2, 6))),
     };
-    const res = req(DM_COMMENT_HOST + '/novel/commentapi/comment/list/' + vid + '/v1/?' + encoded, {
+    const res = await req(DM_COMMENT_HOST + '/novel/commentapi/comment/list/' + vid + '/v1/?' + encoded, {
         method: 'post',
         headers: headers,
         data: payload,
@@ -1591,7 +1618,7 @@ function dmEscape(t) {
 /** 窗口循环拉全集弹幕 → B 站 XML（tsukiyo TimedComments.parse 同构 + danmu_api has_more 推进）。
  *  Java 版窗间 Thread.sleep(300+rand*200) 节流在同步壳里以 busy-wait 代价过高，删除
  *  （与已完成移植 xihongshiduanju.js 同口径：上游 HTTP 延迟天然形成窗间隔）。 */
-function dmFetchXml(vid, bookId) {
+async function dmFetchXml(vid, bookId) {
     const xml = ['<?xml version="1.0" encoding="UTF-8"?>\n<i>'];
     const markers = [];
     const seenIds = {};
@@ -1603,7 +1630,7 @@ function dmFetchXml(vid, bookId) {
             const marker = startMs + ':' + cursor;
             if (markers.indexOf(marker) >= 0) break;
             markers.push(marker);
-            const resp = dmCommentWindow(vid, bookId, startMs, 0, cursor);
+            const resp = await dmCommentWindow(vid, bookId, startMs, 0, cursor);
             if ((resp.code != null ? resp.code : -1) !== 0) {
                 log('danmu window code=' + (resp.code != null ? resp.code : -1)
                     + ' msg=' + (resp.message || resp.msg || ''));
@@ -1656,7 +1683,7 @@ function dmFetchXml(vid, bookId) {
 }
 
 /** 壳代理 do=danmu 分支：拉弹幕回吐 B 站 XML（失败 500 → 壳侧自动降级内置弹幕库搜索）。 */
-function proxyDanmu(params) {
+async function proxyDanmu(params) {
     const vid = params.vid;
     if (!vid || !/^\d+$/.test(String(vid))) {
         log('proxy danmu invalid vid=' + vid);
@@ -1664,7 +1691,7 @@ function proxyDanmu(params) {
     }
     try {
         const series = DM_VID_SERIES[String(vid)] || '';
-        const xml = dmFetchXml(String(vid), series);
+        const xml = await dmFetchXml(String(vid), series);
         return [200, 'text/xml;charset=utf-8', xml, {}];
     } catch (e) {
         log('proxy danmu FAIL vid=' + vid + ' : ' + e);
@@ -1674,7 +1701,7 @@ function proxyDanmu(params) {
 }
 
 /** 壳代理 do=play 分支：__range 分段 → CENC 解密 → 206 回吐。 */
-function proxyPlay(params) {
+async function proxyPlay(params) {
     const vid = params.vid;
     if (!vid || !/^\d+$/.test(String(vid))) {
         log('proxy invalid vid=' + vid);
@@ -1690,13 +1717,13 @@ function proxyPlay(params) {
     }
     const start = parseInt(m[1], 10);
 
-    const si = stream(String(vid));
-    const r = range(si.url, start, start + SEG_SIZE - 1);
+    const si = await stream(String(vid));
+    const r = await range(si.url, start, start + SEG_SIZE - 1);
     let total = r.total;
     if (total <= 0) total = start + r.bytes.length;
     log('proxy vid=' + vid + ' start=' + start + ' got=' + r.bytes.length + ' total=' + total);
 
-    const prepared = si.key ? prepareFor(vid, si, total, start === 0 ? r.bytes : null)
+    const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
         : { header: new Uint8Array(0), samples: [] };
     const decrypted = decryptBytes(r.bytes, start, si.key, prepared);
 
@@ -1792,10 +1819,10 @@ export default {
         }
     },
 
-    homeVod() {
+    async homeVod() {
         // 站点推荐模式「推荐」货架数据源（与点播源同构）：官网热播分类页第一页
         try {
-            const p = home(1);
+            const p = await home(1);
             log('homeVod done items=' + p.items.length);
             return pageData(p.items, 1, 1, false);
         } catch (e) {
@@ -1804,19 +1831,19 @@ export default {
         }
     },
 
-    category(tid, pg, filter, extend) {
+    async category(tid, pg, filter, extend) {
         let page = 1;
         try { page = Math.max(1, parseInt(String(pg == null ? '1' : pg).trim(), 10) || 1); } catch (e) {}
         try {
             let p;
             log('category enter tid=' + tid + ' pg=' + pg + ' extend=' + JSON.stringify(extend || {}));
             if (tid === 'rank') {
-                p = rankPage(page);
+                p = await rankPage(page);
             } else if (isTypeCategory(String(tid || ''))) {
                 const slug = extend == null ? '' : String(extend.cate == null ? '' : extend.cate).trim();
-                p = typeCategoryPage(String(tid), slug, page);
+                p = await typeCategoryPage(String(tid), slug, page);
             } else {
-                p = home(page);
+                p = await home(page);
             }
             log('category done tid=' + tid + ' page=' + page + ' items=' + p.items.length + ' more=' + p.hasMore);
             return pageData(p.items, page, p.lastPage, p.hasMore);
@@ -1826,7 +1853,7 @@ export default {
         }
     },
 
-    search(wd, quick, pg) {
+    async search(wd, quick, pg) {
         const t0 = Date.now();
         let page = 1;
         try { page = Math.max(1, parseInt(String(pg == null ? '1' : pg).trim(), 10) || 1); } catch (e) {}
@@ -1838,7 +1865,7 @@ export default {
         }
         // ① App 端搜索（bookapi/search/tab，全量索引；官网索引残缺、部分剧不召回）
         try {
-            const p = appSearchPage(keyword, page);
+            const p = await appSearchPage(keyword, page);
             if (p.items.length) {
                 const out = pageData(p.items, page, p.lastPage, p.hasMore);
                 log('search done(app) kw=[' + keyword + '] page=' + page
@@ -1852,7 +1879,7 @@ export default {
         }
         // ② 官网 JSON 接口兜底（/api/search/result；有频控、索引残缺，作降级通道）
         try {
-            const p = searchPage(keyword, page);
+            const p = await searchPage(keyword, page);
             const out = pageData(p.items, page, p.lastPage, p.hasMore);
             log('search done(web) kw=[' + keyword + '] page=' + page
                 + ' items=' + p.items.length + ' lastPage=' + p.lastPage + ' more=' + p.hasMore
@@ -1864,7 +1891,7 @@ export default {
         }
     },
 
-    detail(id) {
+    async detail(id) {
         const t0 = Date.now();
         try {
             const sid = String(id);
@@ -1873,7 +1900,7 @@ export default {
             let sd = null;
             let vids = [];
             try {
-                const h5 = h5Album(sid);
+                const h5 = await h5Album(sid);
                 sd = h5.sd;
                 vids = (h5.vids || []).filter(function (v) { return v != null && String(v) !== ''; }).map(String);
             } catch (t) {
@@ -1881,7 +1908,7 @@ export default {
             }
             // 官网 SSR 兜底：详情元数据与分集 vid 同源（此前抓两次，弱网下易触发壳 30s 超时）
             if (sd == null || !vids.length) {
-                const data = router(SITE + '/detail?series_id=' + sid);
+                const data = await router(SITE + '/detail?series_id=' + sid);
                 sd = seriesDetailOf(data);
                 if (sd == null) throw new Error('seriesDetail missing (loaderData keys: ' + keysOf(data) + ')');
                 vids = vidsOf(sd);
@@ -1939,10 +1966,10 @@ export default {
         }
     },
 
-    play(flag, id, vipFlags) {
+    async play(flag, id, vipFlags) {
         const t0 = Date.now();
         try {
-            const si = stream(String(id));
+            const si = await stream(String(id));
             // flag 必须回显入参（= detail 的 vod_play_from）：壳的 stale 校验比较 result.flag 与当前播放片源名，
             // 填清晰度会被当作过期结果静默丢弃 → 永远转圈
             log('play id=' + id + ' cost=' + (Date.now() - t0) + 'ms quality=' + si.quality);
@@ -1969,7 +1996,7 @@ export default {
     },
 
     /** 云端账号能力（红果登录 + 云端观看历史）：协议见 lib/qg_account.js handle 注释。 */
-    action(json) {
+    async action(json) {
         return accountHandle({
             appDevice: appDevice,
             httpText: text,
@@ -1978,11 +2005,11 @@ export default {
     },
 
     /** 本地代理：__range 分段 → CENC 解密 → 206 回吐（与壳 getProxy 契约一致）。 */
-    proxy(params) {
+    async proxy(params) {
         try {
-            if (params.do === 'danmu') return proxyDanmu(params);
+            if (params.do === 'danmu') return await proxyDanmu(params);
             if (params.do !== 'play') return null;
-            return proxyPlay(params);
+            return await proxyPlay(params);
         } catch (e) {
             log('proxy FAIL vid=' + params.vid + ' : ' + e);
             return [500, 'text/plain', '', { 'Content-Length': '0' }];

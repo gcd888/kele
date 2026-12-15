@@ -96,12 +96,46 @@ public class Qingguoduanju extends Spider {
     // （base64(时间戳)）与伪造 x-gorgon/x-helios/x-medusa 同现必被 200+0 字节静默丢弃
     // （注册/详情/搜索均正常，仅播放模型被丢）。播放签名改用 fqapp Argus/Ladon 真头
     // （playerArgus/playerLadon 1:1 移植），x-khronos 与 _rticket 同源，播放请求不再发伪造头。
+    // 2026-11-22 蓝图 e096fe4：POST multi_video_model/v1 被关、player 变体重新放行（与 11-20 相反）。
+    // 2026-11-23 蓝图 ff4d1d2/41ba81c：三种 POST 全空体，只剩 GET video_tab；旧 Argus 签名
+    //   + 7.3.9.32 参数被服务端静默丢弃（200/0B）——必须 v5 签名 + 7.4.5.32(74532) 参数。
+    //   蓝图同日 41ba81c 升级为「路径×签名」形态矩阵（上游在 v1/player/GET 间反复切换）。
+    // 2026-11-23 晚 蓝图 eb960ff：官方客户端改用 POST /novel/player/video_model/v1/（logcat
+    //   + APK RpcOperation 确认），multi_video_model 系列全部空体。
+    // 2026-11-24 凌晨 蓝图 dcbda1f：全量空响应根因 = v5 签名 wire field21 须为 312（旧 377
+    //   判无效签名）；新增 preload 形态（POST reading.snssdk.com .../multi_video_model/preload/v1，
+    //   dr_scene=preload + device_level=2 + 官方当前公共参数集）实测恢复取流。
+    // 2026-11-24 移植（蓝图 1d96060 = TV 0.1.39）：v5 签名三件套（x-khronos/x-helios/x-medusa）
+    //   + preload/get 两形态 + 74532 参数集，保留旧 Argus 形态作兜底矩阵；按蓝图 PlaybackShapeMemory
+    //   规则做「记忆优先 + 连续失败 2 次清空」的精简形态轮换。
+    // 2026-11-28 移植（蓝图 0.1.40 d859244 + 0.1.41 83d6359）：① 新增单集形态 current-v5
+    //   （POST /novel/player/video_model/v1/，body={video_id,biz_param}，官方当前客户端唯一实测
+    //   可用形态，11-24 后 preload 系列再失效——用户 11-28 实证两源全挂）；② 11-27 起网页详情
+    //   vid_list 只回前 3 集 + v1_ 前缀（播放接口不认），分集优先走 App 目录接口
+    //   GET /reading/bookapi/directory/all_items/v/?book_id=（纯数字 item_id 全集）。
     private static final String V1_URL =
             "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/";
-    /** 现行播放模型接口（蓝图 tabVideoModel 口径）：2026-11-02 起 /novel/player 族全域名废弃
-     * （对所有请求 200+0 字节，蓝图 2026-11-02 实测），官方 App 主通道已切 video_tab GET。 */
+    /** 旧 Argus 签名 video_tab（2026-11-02~11-22 主通道，11-23 起被静默丢弃，降级兜底）。 */
     private static final String VIDEO_TAB_URL =
             "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
+    // ---- v5 形态端点（2026-11-24 蓝图 dcbda1f 实测口径）----
+    // preload：2026-11-24 起唯一实测可用形态；域名必须 reading.snssdk.com（换 fqnovel 网关空体）。
+    private static final String V5_PRELOAD_URL =
+            "https://reading.snssdk.com/novel/player/multi_video_model/preload/v1";
+    /** v5 签名 video_tab（蓝图 getVideoTab 口径，2026-11-23 实测 200/22KB）。 */
+    private static final String V5_VIDEO_TAB_URL =
+            "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1";
+    // ---- 2026-11-27~11-28 蓝图 0.1.40/0.1.41（d859244/83d6359）两轮修复移植 ----
+    // current：官方 7.4.5.32 当前客户端单集播放形态（POST /novel/player/video_model/v1/，
+    //   body={video_id,biz_param}，蓝本 2026-11-24 实测恢复高清取源的首选形态；11-24 后 preload
+    //   系列再次失效，本地 11-28 用户实证两源全挂）。
+    private static final String V5_CURRENT_URL =
+            "https://reading.snssdk.com/novel/player/video_model/v1/";
+    // App 目录接口（蓝本 0.1.41 appDirectoryEpisodes）：2026-11-27 起网页详情 vid_list 只回前 3 集
+    //   且 vid 变 v1_ 前缀（播放接口不认），此接口返回 data.item_data_list[].item_id（纯数字全集）
+    //   是当前唯一完整可播放分集来源。域名用蓝本 PlayRetryPlan.hosts.first()。
+    private static final String V5_DIRECTORY_URL =
+            "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/directory/all_items/v/";
     // superguoguo 融合（2026-10-29）：详情换 H5 album-share SSR 主路（官网 SSR 兜底）。
     // 首页/分类实测维持官网主路：bookmall/tab 只回 tab 布局+找剧精选 6 卡（无分页，真人剧/漫剧
     // tab 为空壳、卡片走未知的 bookstore feed），bottom_video_feed recommend 对匿名设备软拒 42B。
@@ -117,6 +151,49 @@ public class Qingguoduanju extends Spider {
     /** 播放接口 UA（蓝图 Signer.signPlayback 固定厂商 UA，签名不参与 UA 计算，照抄保兼容） */
     private static final String PLAYER_UA =
             "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
+
+    // ============================ v5 播放签名常量（2026-11-24 蓝图 1d96060 移植，GPL-3.0） ============================
+    // 来源：蓝图 kotlin-tv/core {V5Constants,Signer,AesV3}.kt（N3urda/hongguoTV 6672b55，GPL-3.0-only）。
+    // 关键时间线：11-23 起旧 Argus+73932 被静默丢弃（ff4d1d2）；11-24 凌晨定位 field21=312（dcbda1f）。
+    private static final byte[] V5_MAGIC = hexOf("2d4b4fca49750d433fb5ae2c226dcc56");
+    /** v5 helios/medusa license（V5Constants.license）。 */
+    private static final String V5_LICENSE = "646637794";
+    /**
+     * v5 签名 wire field 21。官方 7.4.5.32 客户端实测 312；沿用旧值 377 会被判无效签名并
+     * 返回 200/0B（2026-11-23 全量空响应根因，蓝图 dcbda1f 2026-11-24 定位）。
+     */
+    private static final int V5_FIELD21 = 312;
+    /** v5 medusa 签名密钥（V5Constants.signKey）。 */
+    private static final byte[] V5_SIGN_KEY = hexOf(
+            "b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d");
+    /** v5 AES 变体 sbox（V5Constants.sbox，与旧协议 SBOX 不同勿混用）。 */
+    private static final byte[] V5_SBOX = hexOf(
+            "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d"
+            + "f37b75510b939f6bc2fe6883e68bc8c722181ba0bdb08c9871b50c9a16b46eea8eed20ba4b8a14e0fcf1468dbbef05a93e5a9d7dcf06898635c1fd99f5de287a"
+            + "80c594daaab19b6279fbd75070cb52eb2555c456e39e7839853874e2f0013ac0b64742d8ca10e4b79c955de8b843ce4ed464a6a72ed508091c92e7b3eedd1e1d"
+            + "d12afac321618fa3d65f9167c982f43d66a53c6a1997585b346dbf9672ff37cdbc073b2dae11453304df00815476b2a13fccdb30b957a8acafe1274002485912"
+            + "38922563e36406d37a24100b7902a028044e218453c2a399199c9d13dc40c55ba67e502273850ebdc1a2e2188b8f2d9e3cb909b8c46a2a9f4a6dd93007eafa65"
+            + "b7b3a881aa908cc74f0ad76bbbb58617c37012ca05a469fd44e62eecf1e4272ce860c0ae5eadf99b20d8f0234174006f3f110d7657d01645d4eff8f71471cbfe"
+            + "1cb2f52648727bf3c9de55153e031b4d61757db63dbf7782eeafe9018a8891362fb14759ac32bab03b349aeb5a377c5156be4c8dfbe13a684bda39cf836697c8"
+            + "94545fe0f2491acea9fc6252f4ff1e0fe72bd2df6e67a7f635e5bcc6d1a5dd951d89960887a18eb40c785cdb1f80ed42299333ab98cdd67f316cd54346585dcc"
+            + "d759fb722789b08807cc0fda293f7e5e1819bb0353517020b31d3d00374952bea2c421e862040a9ec892a05b266b7a0d0cc316f483b81af39715657ffe32ad8d"
+            + "e0c13077646035236ee5363e5f900e9a7cf850a81cd9960b6df73317226f99eaa6fff15cec34acb98246639b918ab2851466a7cdfc4ad1b52c2ae95a58d3734e"
+            + "47ddd5b7560193f644ef9c408b7dee39b4d6aabf4de761e3252d4c7ba3843187745d55e6a5db05d42b45caed43c0c5d0b64bfa9d94a4a9d8f2f0e1a108dcfd28"
+            + "8fd2bc1fc7bd675412138169cb09249875ba3b68cfb11180afae104fc9789571c6dfce02413886796ae21e3c488cc21b9f423a066c2eabf98e2fdeeb5776e4f5"
+            + "d09a515ba58cbbab3e37b09fd4f6d9244df80512e84cd7956be301cf64f1429d58577cc241f3a2c655144f81aaf95a4e108da894b38970561ae9002619fbbac9"
+            + "1fa922ed202bfc62cb08e0de2a7f3631435f8b47c8a3c563b4db4071ce74c46da6fa696a9e282d1e825d663b93bfd56c48dce1884bb10fccea063929f746443f"
+            + "d830a4232e53da21a1f2d1bdfebc3a02c10a1b8ad31d04fd616590d272ac737e98eb33af60528716bee78ec0ee8699031177277d9cff32542c67caf5f4459168"
+            + "1335ae0e178f3409a7803db83892dde5b9b7f0c750e24aef077badd678a09b850b84ec1597e4963cb5e675df1c0d6fb618496ecd76c35c798325590c2fb27a5e");
+    /** v5 GET video_tab 形态 UA（蓝图 MobilePlayback.getVideoTab 硬编码；v5 签名头不含 UA，由请求方设置）。 */
+    private static final String V5_UA =
+            "com.phoenix.read/74532 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)";
+    /**
+     * v5 medusa 明文内嵌「进程 nonce」（官方 App 每次冷启动随机生成一次）与「进程启动时间」：
+     * 进程生命周期内保持稳定（蓝图 Signer 构造器语义，2026-11-24 移植）。
+     */
+    private static final String V5_PROCESS_NONCE = Base64.encodeToString(randomBytes(18),
+            Base64.NO_WRAP | Base64.URL_SAFE).replace("=", "");
+    private static final long V5_PROCESS_STARTED = System.currentTimeMillis();
     private static final int SEG_SIZE = 1048576;       // 1MB 分段
     private static final int HEADER_HINT = 8388608;    // moov 头部兜底抓取 8MB
 
@@ -138,6 +215,19 @@ public class Qingguoduanju extends Spider {
         return sb.toString();
     }
 
+    /** 指定长度随机字节（v5 medusa processNonce 用，2026-11-24 移植蓝图 Signer 构造器语义）。 */
+    private static byte[] randomBytes(int len) {
+        byte[] out = new byte[len];
+        new Random().nextBytes(out);
+        return out;
+    }
+
+    /** 区间异或：a[at..at+len) 逐字节 xor b（蓝图 xor(copyOfRange(...)) 口径，2026-11-24 移植）。 */
+    private static byte[] xorOf(byte[] a, int at, int len, byte[] b) {
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) out[i] = (byte) (u(a[at + i]) ^ u(b[i % b.length]));
+        return out;
+    }
     private static int u(byte b) {
         return b & 255;
     }
@@ -153,7 +243,7 @@ public class Qingguoduanju extends Spider {
         return Base64.decode(value.replace('-', '+').replace('_', '/'), Base64.DEFAULT);
     }
 
-    private static byte[] digest(String algo, byte[] data) {
+    static byte[] digest(String algo, byte[] data) {
         try {
             return MessageDigest.getInstance(algo).digest(data);
         } catch (Exception e) {
@@ -171,7 +261,7 @@ public class Qingguoduanju extends Spider {
         }
     }
 
-    private static String encodeQuery(Map<String, String> values) {
+    static String encodeQuery(Map<String, String> values) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> entry : values.entrySet()) {
             if (sb.length() > 0) sb.append('&');
@@ -896,6 +986,386 @@ public class Qingguoduanju extends Spider {
         return headers;
     }
 
+    // ============================ v5 播放形态（2026-11-24 蓝图 1d96060 移植，GPL-3.0） ============================
+    // 上游 2026-11-23 起仅放行 v5 签名（ff4d1d2）；11-24 dcbda1f 定位 field21=312 并新增 preload
+    // 形态实测恢复。v5 头集合只有 x-khronos/x-helios/x-medusa 三件套（蓝图 mobileV5 retainAll）。
+
+    /**
+     * v5 GET video_tab 参数集（蓝图 MobilePlayback.getVideoTab query 1:1）：
+     * 版本 7.4.5.32(74532)、PGT-AN10、os12、channel=vivo_8662_64。
+     */
+    private static LinkedHashMap<String, String> playbackValuesV5Get(String[] dev, String cdid, String vid) {
+        LinkedHashMap<String, String> values = new LinkedHashMap<>();
+        values.put("aid", "8662");
+        values.put("app_name", "novelread");
+        values.put("version_code", "74532");
+        values.put("version_name", "7.4.5.32");
+        values.put("channel", "vivo_8662_64");
+        values.put("device_platform", "android");
+        values.put("device_type", "PGT-AN10");
+        values.put("os_version", "12");
+        values.put("update_version_code", "74532");
+        values.put("iid", dev[1]);
+        values.put("cdid", cdid);
+        values.put("device_id", dev[0]);
+        values.put("video_id", vid);
+        values.put("video_id_type", "0");
+        values.put("device_level", "1");
+        values.put("need_all_video_definition", "1");
+        values.put("need_mp4_align", "0");
+        values.put("use_os_player", "0");
+        values.put("video_platform", "1024");
+        values.put("source", "0");
+        values.put("from_video_id", "");
+        return values;
+    }
+
+    /**
+     * v5 preload 参数集（蓝图 MobilePlayback.preloadModel query 1:1，2026-11-24 dcbda1f）：
+     * 官方 7.4.5.32 当前公共参数——channel=update_64、device_type=25053RT47C、os16/os_api36/host_abi。
+     */
+    private static LinkedHashMap<String, String> playbackValuesV5Preload(String[] dev, String cdid) {
+        LinkedHashMap<String, String> values = new LinkedHashMap<>();
+        values.put("aid", "8662");
+        values.put("app_name", "novelread");
+        values.put("version_code", "74532");
+        values.put("version_name", "7.4.5.32");
+        values.put("update_version_code", "74532");
+        values.put("manifest_version_code", "74532");
+        values.put("os", "android");
+        values.put("ssmix", "a");
+        values.put("channel", "update_64");
+        values.put("device_platform", "android");
+        values.put("device_type", "25053RT47C");
+        values.put("device_brand", "Redmi");
+        values.put("os_version", "16");
+        values.put("os_api", "36");
+        values.put("ac", "wifi");
+        values.put("language", "zh");
+        values.put("host_abi", "arm64-v8a");
+        values.put("iid", dev[1]);
+        values.put("cdid", cdid);
+        values.put("device_id", dev[0]);
+        return values;
+    }
+
+    /**
+     * v5 票据抖动（蓝图 signPlayback offset 0..1023，branchOfV5 命中即用）：返回 {query, ticket}。
+     */
+    private static String[] v5Jitter(LinkedHashMap<String, String> values, byte[] body, int ts) {
+        long now = CLOCK.now();
+        for (int offset = 0; offset <= 1023; offset++) {
+            long ticket = now + offset;
+            LinkedHashMap<String, String> vals = new LinkedHashMap<>(values);
+            vals.put("_rticket", String.valueOf(ticket));
+            String q = encodeQuery(vals);
+            if (branchOfV5(q, body, ts) == 0) return new String[]{q, String.valueOf(ticket)};
+        }
+        throw new RuntimeException("v5 签名分支抖动失败（1024 次）");
+    }
+
+    /**
+     * v5 播放签名头（蓝图 Signer.signPlayback mobileV5 retainAll 口径 1:1）：
+     * 仅 x-khronos/x-helios/x-medusa 三件套——不再发 x-argus/x-ladon/x-gorgon/x-ss-req-ticket/
+     * sdk-version/x-xs-from-web；x-medusa 明文身份绑定 query 参数集（values）；UA 由调用方设置。
+     */
+    private static LinkedHashMap<String, String> playbackHeadersV5(String url, byte[] body,
+                                                                   long ticket, Map<String, String> values) {
+        int ts = (int) (ticket / 1000);
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+        headers.put("x-khronos", String.valueOf(ts));
+        headers.put("x-helios", heliosV5(ts));
+        headers.put("x-medusa", medusaV5(url, body, ts, values));
+        if (body != null && body.length > 0) {
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            headers.put("x-ss-stub", md5HexUpper(body));
+        }
+        return headers;
+    }
+
+    /**
+     * v5 preload 播放模型（2026-11-24 蓝图 dcbda1f 实测恢复的首选形态）：
+     * POST reading.snssdk.com/novel/player/multi_video_model/preload/v1，
+     * payload 手拼保序（dr_scene=preload + device_level=2），body gzip（Content-Encoding: gzip），
+     * x-ss-stub = gzip 后 MD5 大写，UA=系统默认（官方预加载请求同口径）。
+     * 响应 data.video_model_data[id].video_model；失败/空体返回 null（调用方轮换下一形态）。
+     */
+    private static JSONObject preloadModelV5(String vid) throws Exception {
+        String[] dev = appDevice(false);
+        LinkedHashMap<String, String> values = playbackValuesV5Preload(dev, playerCdid);
+        // payload 手拼 JSON 保序（蓝图固定模板 + vid 插值；org.json HashMap 乱序无妨但确定性优先）
+        String payload = "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":2,"
+                + "\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
+                + "\"need_all_video_definition\":true,\"need_mp4_align\":false,"
+                + "\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024},"
+                + "\"mixed_video_id_map\":{\"1004\":[\"" + vid + "\"]},\"dr_scene\":\"preload\"}";
+        ByteArrayOutputStream gzOut = new ByteArrayOutputStream();
+        java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut);
+        gz.write(payload.getBytes(StandardCharsets.UTF_8));
+        gz.close();
+        byte[] body = gzOut.toByteArray();
+        int ts = (int) (CLOCK.now() / 1000);
+        String[] jit = v5Jitter(values, body, ts);
+        String query = jit[0];
+        long ticket = Long.parseLong(jit[1]);
+        String url = V5_PRELOAD_URL + "?" + query;
+        LinkedHashMap<String, String> headers = playbackHeadersV5(url, body, ticket, values);
+        headers.put("User-Agent", System.getProperty("http.agent", "okhttp/4.12.0"));
+        headers.put("Accept", "application/json");
+        headers.put("Content-Encoding", "gzip");
+        String respText = text(url, "POST", body, headers).trim();
+        fileLog("preload-v5 respLen=" + respText.length());
+        return parseVideoModelEntry(respText, vid);
+    }
+
+    /**
+     * v5 GET video_tab 播放模型（蓝图 getVideoTab 口径，2026-11-23 实测 200/22KB）：
+     * 路径同旧主通道但签名换 v5、参数换 74532/PGT-AN10；UA=com.phoenix.read/74532。
+     * 响应 data.video_model_data[vid].video_model（按 id 严格匹配，防串集——蓝图 3f83781）。
+     */
+    private static JSONObject videoTabModelV5(String vid) throws Exception {
+        String[] dev = appDevice(false);
+        LinkedHashMap<String, String> values = playbackValuesV5Get(dev, playerCdid, vid);
+        int ts = (int) (CLOCK.now() / 1000);
+        String[] jit = v5Jitter(values, null, ts);
+        String query = jit[0];
+        long ticket = Long.parseLong(jit[1]);
+        String url = V5_VIDEO_TAB_URL + "?" + query;
+        LinkedHashMap<String, String> headers = playbackHeadersV5(url, null, ticket, values);
+        headers.put("User-Agent", V5_UA);
+        headers.put("Accept", "application/json");
+        String respText = text(url, "GET", null, headers).trim();
+        fileLog("get-v5 respLen=" + respText.length());
+        return parseVideoModelEntry(respText, vid);
+    }
+
+    /**
+     * v5 单集播放形态 video-model-current（2026-11-28 蓝图 0.1.40 d859244 移植，GPL-3.0）：
+     * POST reading.snssdk.com/novel/player/video_model/v1/，官方 7.4.5.32 当前客户端
+     * 「已验证的单集播放形态」（蓝本 2026-11-24 实测恢复高清取源；11-24 后 preload 系列再失效）。
+     * 参数集与 preload 相同（playbackValuesV5Preload），body={video_id,biz_param} gzip，
+     * x-ss-stub=gzip 后 MD5 大写。响应单集形态 data.video_model（校验 data.video_id 防串集），
+     * 兼容批量形态 data.video_model_data[id].video_model。失败/空体返回 null（调用方轮换）。
+     */
+    private static JSONObject videoModelCurrentV5(String vid) throws Exception {
+        String[] dev = appDevice(false);
+        LinkedHashMap<String, String> values = playbackValuesV5Preload(dev, playerCdid);
+        String payload = "{\"video_id\":\"" + vid + "\",\"biz_param\":{\"detail_page_version\":0,"
+                + "\"device_level\":2,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
+                + "\"need_all_video_definition\":true,\"need_mp4_align\":false,"
+                + "\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024}}";
+        ByteArrayOutputStream gzOut = new ByteArrayOutputStream();
+        java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut);
+        gz.write(payload.getBytes(StandardCharsets.UTF_8));
+        gz.close();
+        byte[] body = gzOut.toByteArray();
+        int ts = (int) (CLOCK.now() / 1000);
+        String[] jit = v5Jitter(values, body, ts);
+        String query = jit[0];
+        long ticket = Long.parseLong(jit[1]);
+        String url = V5_CURRENT_URL + "?" + query;
+        LinkedHashMap<String, String> headers = playbackHeadersV5(url, body, ticket, values);
+        headers.put("User-Agent", System.getProperty("http.agent", "okhttp/4.12.0"));
+        headers.put("Accept", "application/json");
+        headers.put("Content-Encoding", "gzip");
+        String respText = text(url, "POST", body, headers).trim();
+        fileLog("current-v5 respLen=" + respText.length());
+        if (respText.isEmpty()) return null;
+        JSONObject root = new JSONObject(respText);
+        int code = root.optInt("code", root.optInt("Code", -1));
+        if (code != 0) {
+            fileLog("current-v5 code=" + code);
+            return null;
+        }
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) return null;
+        // 蓝本校验：返回的剧集标识与请求不符直接判失败（防串集）
+        String explicitId = data.optString("video_id");
+        if (!explicitId.isEmpty() && !explicitId.equals(vid)) {
+            fileLog("current-v5 剧集标识不符 vid=" + vid + " resp=" + explicitId);
+            return null;
+        }
+        JSONObject rows = data.optJSONObject("video_model_data");
+        if (rows == null) rows = data;
+        Object raw = data.opt("video_model");
+        if (raw == null && rows != null) {
+            JSONObject row = rows.optJSONObject(vid);
+            if (row != null) raw = row.opt("video_model");
+        }
+        if (raw == null) return null;
+        JSONObject model;
+        if (raw instanceof JSONObject) {
+            model = (JSONObject) raw;
+        } else if (raw instanceof String) {
+            try { model = new JSONObject((String) raw); } catch (Exception e) { return null; }
+        } else {
+            return null;
+        }
+        if (model.optJSONArray("video_list") == null || model.optJSONArray("video_list").length() == 0) {
+            return null;
+        }
+        return new JSONObject().put("video_model", model);
+    }
+
+    /**
+     * App 目录接口（2026-11-28 蓝图 0.1.41 83d6359 appDirectoryEpisodes 移植，GPL-3.0）：
+     * GET /reading/bookapi/directory/all_items/v/?book_id=<series_id>，v5 签名（无 body GET），
+     * 参数集=蓝本同款精简公共参数（74532）。返回 {"vids":[data.item_data_list[].item_id 全集],
+     * "book":data.book_info（剧名/封面/简介元数据，官网详情 11-28 起 404/500 空壳后的元数据来源）}。
+     * 2026-11-27 起网页详情 vid_list 只回前 3 集 + v1_ 前缀，此接口是当前唯一完整分集来源。
+     * 失败时 vids 为空列表（调用方回退网页 vid_list，蓝本同语义）。
+     */
+    private static JSONObject appDirectory(String seriesId) throws Exception {
+        JSONObject out = new JSONObject();
+        JSONArray vids = new JSONArray();
+        try {
+            String[] dev = appDevice(false);
+            LinkedHashMap<String, String> values = new LinkedHashMap<String, String>();
+            values.put("aid", "8662");
+            values.put("app_name", "novelread");
+            values.put("version_code", "74532");
+            values.put("version_name", "7.4.5.32");
+            values.put("channel", "update_64");
+            values.put("device_platform", "android");
+            values.put("device_type", "25053RT47C");
+            values.put("device_brand", "Redmi");
+            values.put("os_version", "16");
+            values.put("os_api", "36");
+            values.put("iid", dev[1]);
+            values.put("cdid", playerCdid);
+            values.put("device_id", dev[0]);
+            values.put("book_id", seriesId);
+            // v5 medusa 的 hashF13 分支校验必须 =12：与播放形态同款走 _rticket 抖动（v5Jitter）
+            int ts = (int) (CLOCK.now() / 1000);
+            String[] jit = v5Jitter(values, null, ts);
+            String query = jit[0];
+            long ticket = Long.parseLong(jit[1]);
+            String url = V5_DIRECTORY_URL + "?" + query;
+            LinkedHashMap<String, String> headers = playbackHeadersV5(url, null, ticket, values);
+            headers.put("Accept", "application/json");
+            String respText = text(url, "GET", null, headers).trim();
+            fileLog("directory respLen=" + respText.length());
+            if (respText.isEmpty()) {
+                out.put("vids", vids);
+                return out;
+            }
+            JSONObject root = new JSONObject(respText);
+            if (root.optInt("code", -1) != 0) {
+                out.put("vids", vids);
+                return out;
+            }
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) {
+                out.put("vids", vids);
+                return out;
+            }
+            // 兼容两种形态：item_data_list 为对象数组（item_id 字段）或字符串数组（蓝本实测对象数组）
+            JSONArray list = data.optJSONArray("item_data_list");
+            fileLog("directory item_data_list=" + (list == null ? "null" : list.length())
+                    + " item_list=" + (data.optJSONArray("item_list") == null ? "null" : data.optJSONArray("item_list").length())
+                    + " catalog_data=" + (data.optJSONObject("catalog_data") == null ? "null" : keysOf(data.optJSONObject("catalog_data"))));
+            if (list == null) list = data.optJSONArray("item_list");
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    String vid = item == null ? "" : item.optString("item_id", "");
+                    if (!vid.isEmpty()) vids.put(vid);
+                }
+            }
+            out.put("vids", vids);
+            out.put("book", data.optJSONObject("book_info"));
+            fileLog("directory done sid=" + seriesId + " vids=" + vids.length()
+                    + " book=" + (data.optJSONObject("book_info") == null ? "none"
+                    : data.optJSONObject("book_info").optString("book_name", "?")));
+        } catch (Throwable t) {
+            fileLog("directory FAIL sid=" + seriesId + " : " + t);
+            out = new JSONObject().put("vids", vids);
+        }
+        return out;
+    }
+
+    /** 播放模型响应公共解析（code==0 → data.video_model_data[id].video_model；按 id 严格匹配）。 */
+    private static JSONObject parseVideoModelEntry(String respText, String vid) {
+        if (respText.isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(respText);
+            if (!"0".equals(root.optString("code", root.optString("Code", "-1")))) return null;
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) return null;
+            JSONObject rows = data.optJSONObject("video_model_data");
+            if (rows == null) rows = data;
+            JSONObject row = rows.optJSONObject(vid);
+            if (row == null) return null;
+            Object raw = row.opt("video_model");
+            JSONObject model = null;
+            if (raw instanceof JSONObject) {
+                model = (JSONObject) raw;
+            } else if (raw instanceof String) {
+                try { model = new JSONObject((String) raw); } catch (Exception e) { return null; }
+            }
+            if (model == null || model.optJSONArray("video_list") == null
+                    || model.optJSONArray("video_list").length() == 0) return null;
+            return new JSONObject().put("video_model", model);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 旧 Argus 签名 POST multi_video_model/v1（遗留兜底形态，单次尝试，2026-11-24 从 stream() 抽取）：
+     * 该族 2026-11-02 起全域名 200+0B 废弃、11-22 曾短暂放行 player 变体又关闭（蓝图 e096fe4），
+     * 11-23 起三种 POST 全空（ff4d1d2）——仅作形态轮换最后兜底保留。响应 data[vid].video_model。
+     */
+    private static JSONObject postModelV1Argus(String vid) throws Exception {
+        JSONObject biz = new JSONObject();
+        JSONObject payload = new JSONObject();
+        biz.put("detail_page_version", 0);
+        biz.put("device_level", 3);
+        biz.put("disable_digg_stat", false);
+        biz.put("need_all_video_definition", true);
+        biz.put("need_mp4_align", false);
+        biz.put("use_os_player", false);
+        biz.put("use_server_dns", false);
+        biz.put("video_platform", 1024);
+        payload.put("biz_param", biz);
+        payload.put("mixed_video_id_map", new JSONObject().put("1004", new JSONArray().put(vid)));
+        byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+        String[] dev = appDevice(false);
+        LinkedHashMap<String, String> values = playbackValues(dev, playerCdid);
+        long now = CLOCK.now();
+        int ts = (int) (now / 1000);
+        String query = null;
+        long ticket = now;
+        for (int offset = 0; offset <= 127; offset++) {
+            ticket = now + offset;
+            LinkedHashMap<String, String> vals = new LinkedHashMap<>(values);
+            vals.put("_rticket", String.valueOf(ticket));
+            String q = encodeQuery(vals);
+            if (branchOf(q, body, ts) == 0) { query = q; break; }
+        }
+        if (query == null) throw new RuntimeException("播放签名分支抖动失败（128 次）");
+        String url = V1_URL + "?" + query;
+        LinkedHashMap<String, String> headers = playbackHeaders(query, body, ticket, dev[0]);
+        if (dev.length > 2 && !dev[2].isEmpty()) headers.put("Cookie", dev[2]);
+        String respText = text(url, "POST", body, headers).trim();
+        fileLog("v1-argus respLen=" + respText.length()
+                + " head=" + respText.substring(0, Math.min(120, respText.length())).replaceAll("\\s+", " "));
+        if (respText.isEmpty()) return null;
+        JSONObject resp = new JSONObject(respText);
+        String code = resp.optString("Code", resp.optString("code", ""));
+        if (!"0".equals(code)) return null;
+        JSONObject data = resp.optJSONObject("data");
+        if (data == null) return null;
+        JSONObject ent = data.optJSONObject(vid);
+        if (ent == null) return null;
+        Object vm = ent.opt("video_model");
+        JSONObject model = vm instanceof JSONObject ? (JSONObject) vm
+                : vm instanceof String ? new JSONObject((String) vm) : null;
+        if (model == null || model.optJSONArray("video_list") == null
+                || model.optJSONArray("video_list").length() == 0) return null;
+        return new JSONObject().put("video_model", model);
+    }
+
     // ============================ 播放真签名（蓝图 Argus.kt 移植，GPL-3.0） ============================
     // x-argus/x-ladon 移植自 fqapp (github.com/ch6vip/fqapp) rust/src/sign/{argus,simon,ladon,protobuf}.rs，
     // 经 tsukiyo hongguoTV core/Argus.kt 转译（2026-11-11 PR#104 实证恢复取流）。
@@ -1184,107 +1654,50 @@ public class Qingguoduanju extends Spider {
             }
             fileLog("stream begin vid=" + vid + " (缓存未命中，开始取流)");
 
-        // 蓝本 preload payload（精简 biz_param + mixed_video_id_map）
-        JSONObject biz = new JSONObject();
-        JSONObject payload = new JSONObject();
-        try {
-            biz.put("detail_page_version", 0);
-            biz.put("device_level", 3);
-            biz.put("disable_digg_stat", false);
-            biz.put("need_all_video_definition", true);
-            biz.put("need_mp4_align", false);
-            biz.put("use_os_player", false);
-            biz.put("use_server_dns", false);
-            biz.put("video_platform", 1024);
-            payload.put("biz_param", biz);
-            payload.put("mixed_video_id_map", new JSONObject().put("1004", new JSONArray().put(vid)));
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-        byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-
-        // v1 端点参数集（蓝图 PR#71 playbackRequest 口径）：版本 7.3.9.32(73932)、
-        // 设备号取 appDevice() 注册身份（与搜索共享、持久化）、cdid 随机 UUID、全套签名头。
-        // 主通道 video_tab（现行接口）；/novel/player POST 为遗留兑底（该族 2026-11-02 起
-        // 全域名 200+0 字节废弃，仅 video_tab 失败时兜底重试）。
-        JSONObject resp = null;
-        JSONObject tabEntry = null;
+        // ===== 形态轮换取流（2026-11-24 蓝图 41ba81c/dcbda1f「路径×签名」矩阵精简版）=====
+        // 上游 2026-11-20~11-24 在 v1/player/GET/preload 与 Argus/v5 签名间反复切换
+        // （蓝图 ContentRepository.kt 形态注释带完整实测日期，固定口径写死必挂）。
+        // 顺序 = 记忆优先 + 固定兜底序：preload-v5（11-24 实测恢复，首选）→ get-v5（11-23 实测）
+        // → get-argus（11-02~11-22 主通道，降级）→ v1-argus（遗留兜底）；每形态 2 次、
+        // 记忆形态连续失败 2 次清空（蓝图 PlaybackShapeMemory 规则）；旧 Argus 形态失败后
+        // 重注册设备（软拒自愈，tsukiyo PR#30 节奏保留）。
         JSONObject entry = null;
-        for (int attempt = 1; attempt <= 3 && tabEntry == null; attempt++) {
-            if (attempt > 1) {
+        String usedShape = null;
+        for (String shape : shapeOrder()) {
+            JSONObject e = null;
+            for (int attempt = 1; attempt <= 2 && e == null; attempt++) {
+                if (attempt > 1) {
+                    try {
+                        Thread.sleep(700);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
                 try {
-                    Thread.sleep(600);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    break;
+                    if ("current-v5".equals(shape)) e = videoModelCurrentV5(vid);
+                    else if ("preload-v5".equals(shape)) e = preloadModelV5(vid);
+                    else if ("get-v5".equals(shape)) e = videoTabModelV5(vid);
+                    else if ("get-argus".equals(shape)) e = videoTabModel(vid, appDevice(false), playerCdid);
+                    else e = postModelV1Argus(vid);
+                    if (e != null) fileLog(shape + " OK vid=" + vid);
+                } catch (Throwable t) {
+                    fileLog(shape + " attempt#" + attempt + " FAIL: " + t);
                 }
             }
-            try {
-                tabEntry = videoTabModel(vid, appDevice(false), playerCdid);
-            } catch (Throwable t) {
-                fileLog("video_tab attempt#" + attempt + " FAIL : " + t);
-                if (attempt == 2) rotatePlayerDevice();
+            if (e != null) {
+                entry = e;
+                usedShape = shape;
+                break;
             }
+            shapeMarkFailure(shape);
+            if ("get-argus".equals(shape) || "v1-argus".equals(shape)) rotatePlayerDevice();
         }
-        if (tabEntry != null) {
-            fileLog("video_tab OK vid=" + vid);
-            entry = tabEntry;
-        } else {
-        String lastErr = null;
-        for (int attempt = 1; attempt <= 5 && resp == null; attempt++) {
-            if (attempt > 1) {
-                long backoff = attempt == 2 ? 600 : attempt == 3 ? 900 : attempt == 4 ? 900 : 1200;
-                try {
-                    Thread.sleep(backoff);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            String[] dev = appDevice(false);
-            LinkedHashMap<String, String> values = playbackValues(dev, playerCdid);
-            // 蓝图 PR#71 signPlayback：每次尝试重抖 _rticket 凑 branch 0（POST 分支带 body MD5），
-            // 全量签名头绑定最终 query+body+设备身份；重试即重新签名。
-            long now = CLOCK.now();
-            int ts = (int) (now / 1000);
-            String query = null;
-            long ticket = now;
-            for (int offset = 0; offset <= 127; offset++) {
-                ticket = now + offset;
-                LinkedHashMap<String, String> vals = new LinkedHashMap<>(values);
-                vals.put("_rticket", String.valueOf(ticket));
-                String q = encodeQuery(vals);
-                if (branchOf(q, body, ts) == 0) { query = q; break; }
-            }
-            if (query == null) throw new RuntimeException("播放签名分支抖动失败（128 次）");
-            String url = V1_URL + "?" + query;
-            LinkedHashMap<String, String> headers = playbackHeaders(query, body, ticket, dev[0]);
-            if (dev.length > 2 && !dev[2].isEmpty()) headers.put("Cookie", dev[2]);
-            String respText = text(url, "POST", body, headers).trim();
-            fileLog("v1 http attempt#" + attempt + " respLen=" + respText.length()
-                    + " head=" + respText.substring(0, Math.min(120, respText.length())).replaceAll("\\s+", " "));
-            if (respText.isEmpty()) {
-                lastErr = "播放接口返回空响应";
-                // 对齐 tsukiyo PR#30：首次空响应保持同一身份重试；再次空响应才重注册一次（设备软拒特征）
-                if (attempt == 2) rotatePlayerDevice();
-                continue;
-            }
-            try {
-                resp = new JSONObject(respText);
-            } catch (Exception e) {
-                throw new RuntimeException("播放接口非 JSON 响应: " + respText.substring(0, Math.min(120, respText.length())));
-            }
+        if (entry == null) {
+            throw new RuntimeException("播放接口全部形态失败（current-v5/preload-v5/get-v5/get-argus/v1-argus 已轮换；"
+                    + "对照蓝图 case/hongguoTV-tsukiyo ContentRepository 形态注释排查上游口径）");
         }
-        if (resp == null) {
-            throw new RuntimeException(lastErr == null ? "播放接口无响应" : lastErr + "（已重试）");
-        }
-        String code = resp.optString("Code", resp.optString("code", ""));
-        if (!"0".equals(code)) throw new RuntimeException("播放接口 code=" + code);
-        JSONObject data = resp.optJSONObject("data");
-        if (data == null) throw new RuntimeException("播放信息 data missing");
-        entry = data.optJSONObject(vid);
-        if (entry == null) throw new RuntimeException("播放信息 entry missing: " + vid);
-        } // else（/novel/player 兜底）结束，entry 交由下方统一解析
+        shapeMarkSuccess(usedShape);
 
         JSONObject videoModel;
         Object vm = entry.opt("video_model");
@@ -1734,6 +2147,40 @@ public class Qingguoduanju extends Spider {
     private final Map<String, Long> streamCacheAt = new java.util.concurrent.ConcurrentHashMap<String, Long>();
     private static final long STREAM_TTL = 30L * 60 * 1000;
 
+    // ---- 形态轮换记忆（2026-11-24 蓝图 PlaybackShapeMemory 精简移植：成功记住、连续失败 2 次清空） ----
+    private static volatile String lastGoodShape = null;
+    private static final Map<String, Integer> shapeFailures = new HashMap<String, Integer>();
+
+    /** 形态尝试顺序：上次成功形态优先，其余按固定兜底序（current-v5 → preload-v5 → get-v5 → get-argus → v1-argus）。 */
+    private static String[] shapeOrder() {
+        String[] base = {"current-v5", "preload-v5", "get-v5", "get-argus", "v1-argus"};
+        String pref = lastGoodShape;
+        if (pref == null) return base;
+        String[] order = new String[base.length];
+        order[0] = pref;
+        int idx = 1;
+        for (String s : base) {
+            if (!s.equals(pref)) order[idx++] = s;
+        }
+        return order;
+    }
+
+    private static synchronized void shapeMarkSuccess(String shape) {
+        lastGoodShape = shape;
+        shapeFailures.clear();
+    }
+
+    private static synchronized void shapeMarkFailure(String shape) {
+        Integer n = shapeFailures.get(shape);
+        int count = (n == null ? 0 : n) + 1;
+        shapeFailures.put(shape, count);
+        if (count >= 2 && shape.equals(lastGoodShape)) {
+            lastGoodShape = null;
+            shapeFailures.clear();
+            fileLog("shape " + shape + " 连续失败 " + count + " 次，清空形态记忆");
+        }
+    }
+
     /** 后台预热线程池：详情页打开即预热前几集（蓝本 maybePrefetch 思路），数据就绪后点播秒回。 */
     private static final java.util.concurrent.ExecutorService PRIMER =
             Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -2126,6 +2573,67 @@ public class Qingguoduanju extends Spider {
         return concat(folded, le32(sumMd5(folded)));
     }
 
+    /**
+     * v5 签名分支 hashF13（2026-11-24 蓝图 Signer.hashF13 mobileV5 分支 1:1，GPL-3.0）：
+     * 分支必须命中 iv&15==12（与 branchOfV5 抖动配对）；ivV1 固定 0x9d4a97c2（旧协议为 6 组查表）；
+     * chosen 固定 {96,1,3,4,0,6,5,2,0,7,7}；末尾校验和 or 0x20（旧协议无此标志）。
+     */
+    static byte[] hashF13v5(byte[] querySm3, byte[] bodyMd5, int ts) {
+        int iv = ivOf(querySm3, bodyMd5, ts);
+        if ((iv & 15) != 12) throw new IllegalStateException("v5 hashF13 branch != 12: " + (iv & 15));
+        int ivV1 = (int) 0x9d4a97c2L;
+        int count = ivV1 + ts;
+        int[] tt = new int[64];
+        for (int i = 0; i < 64; i++) tt[i] = ror32(HASH_TABLE[i], (count + 1) & 255);
+        int shift = (count + 2) & 7;
+        int[] seed = {0xfa, 0x45, 0x61, 0xd7};
+        byte[] pad = new byte[4];
+        for (int i = 0; i < 4; i++) pad[i] = (byte) (((seed[i] | (seed[i] << 8)) >> shift) & 255);
+        byte[] data = concat(concat(querySm3, bodyMd5), concat(concat(le32(ts), pad), hexOf("00000000000001a0")));
+        int[] di = new int[128];
+        for (int i = 0; i < 16; i++) di[i] = i32be(data, i * 4);
+        for (int i = 0; i < 112; i++) {
+            int x = di[i + 1];
+            int y = di[i + 14];
+            int r1 = rol32(x, 14) ^ rol32(x, 25) ^ (x >>> 3);
+            int r2 = rol32(y, 13) ^ rol32(y, 15) ^ (y >>> 10);
+            di[16 + i] = di[i] + di[i + 9] + r1 + r2;
+        }
+        int[] init = {0x7aba4fc8, 0x67166507, 0x6403fa00, 0x340f512f,
+                984304912, (int) 3005047866L, (int) 2874125293L, (int) 2152413264L};
+        for (int i = 0; i < 8; i++) init[i] = ror32(init[i], count);
+        int[] d = init.clone();
+        int[] chosen = {96, 1, 3, 4, 0, 6, 5, 2, 0, 7, 7};
+        for (int i = 0; i < chosen[0]; i++) {
+            int base = ivV1 + i;
+            int n1 = ((d[chosen[3]] ^ d[chosen[4]]) & d[chosen[1]]) ^ d[chosen[3]];
+            int n2 = rol32(d[chosen[1]], 26) ^ rol32(d[chosen[1]], 21) ^ rol32(d[chosen[1]], 7);
+            int n4 = di[base & 127] + n1 + n2 + tt[base & 63] + d[chosen[5]];
+            int n5 = rol32(d[chosen[2]], 30) ^ rol32(d[chosen[2]], 19) ^ rol32(d[chosen[2]], 10);
+            int n6 = (d[chosen[2]] & d[chosen[6]]) | ((d[chosen[2]] | d[chosen[6]]) & d[chosen[7]]);
+            int old = d[chosen[9]];
+            int last = d[7]; // d.unshift(d.pop())
+            for (int k = 7; k > 0; k--) d[k] = d[k - 1];
+            d[0] = last;
+            d[chosen[10]] = n5 + n6 + n4;
+            d[chosen[8]] = old + n4;
+        }
+        byte[] ret = new byte[32];
+        for (int i = 0; i < 8; i++) System.arraycopy(be32(d[i] + init[i]), 0, ret, i * 4, 4);
+        byte[] folded = new byte[16];
+        for (int i = 0; i < 16; i++) folded[i] = (byte) (ret[i] ^ ret[i + 16]);
+        return concat(folded, le32(sumMd5(folded) | 0x20));
+    }
+
+    /**
+     * v5 签名分支判定（2026-11-24 蓝图 Signer.branch mobileV5 口径 1:1）：
+     * iv&15 必须等于 12 才算命中（返回 0），否则继续抖动 _rticket（signPlayback 上限 1023 次）。
+     */
+    static int branchOfV5(String query, byte[] body, int ts) {
+        byte[] bodyMd5 = body == null || body.length == 0 ? new byte[16] : digest("MD5", body);
+        return (ivOf(sm3(query.getBytes(StandardCharsets.UTF_8)), bodyMd5, ts) & 15) == 12 ? 0 : 1;
+    }
+
     // ---- x-gorgon（RC4 变体，蓝本 cjs xGorgon/rc4Gorgon 逐位对照） ----
 
     static String xGorgon(String query, byte[] body, int ts, int random) {
@@ -2167,8 +2675,26 @@ public class Qingguoduanju extends Spider {
     // ---- x-helios（蓝本 cjs helios 1:1，long 数学） ----
 
     static String helios(int ts) {
+        return helios(ts, "1588093228");
+    }
+
+    /** v5 helios（2026-11-24 蓝图 Signer.helios mobileV5 口径：算法同旧协议，license 换 V5_LICENSE）。 */
+    static String heliosV5(int ts) {
+        return helios(ts, V5_LICENSE, "8662");
+    }
+
+    /** v5 helios aid 参数化（2026-11-24 西红柿移植：novelapp=1967；helios 明文 ts-license-aid）。 */
+    static String heliosV5(int ts, String aid) {
+        return helios(ts, V5_LICENSE, aid);
+    }
+
+    static String helios(int ts, String license) {
+        return helios(ts, license, "8662");
+    }
+
+    static String helios(int ts, String license, String aid) {
         int random = (int) (long) (RAND.next() * 4294967296.0); // long 中转避免 (int) 对 >2^31 钳位，JS 语义为模回绕
-        byte[] md5hex = hexOfLower(digest("MD5", concat(le32(random), "8662".getBytes(StandardCharsets.UTF_8))))
+        byte[] md5hex = hexOfLower(digest("MD5", concat(le32(random), aid.getBytes(StandardCharsets.UTF_8))))
                 .getBytes(StandardCharsets.US_ASCII);
         long w0 = i64le(md5hex, 0);
         long w1 = i64le(md5hex, 8);
@@ -2188,7 +2714,7 @@ public class Qingguoduanju extends Spider {
             b0 = x8;
             b8 = queue.poll();
         }
-        byte[] text = (ts + "-1588093228-8662").getBytes(StandardCharsets.UTF_8);
+        byte[] text = (ts + "-" + license + "-" + aid).getBytes(StandardCharsets.UTF_8);
         int padding = 16 - (text.length % 16);
         byte[] padded = new byte[text.length + padding];
         Arrays.fill(padded, (byte) padding);
@@ -2293,9 +2819,12 @@ public class Qingguoduanju extends Spider {
         }
     }
 
-    /** 自研 AES 变体（蓝本 cjs AesV3 逐位对照，勿改轮常量/置换顺序）。 */
+    /** 自研 AES 变体（蓝本 cjs AesV3 逐位对照，勿改轮常量/置换顺序）。
+     * 2026-11-24 增加 v5 协议分支（蓝图 AesV3.kt，N3urda/hongguoTV 6672b55）：
+     * box/con/order/init/wire/compact 换 v5 表，供 v5 medusa 使用；旧路径（搜索签名）不动。 */
     private static final class AesV3 {
         private final int wordSize;
+        private final boolean v5;
         private final byte[] box;
         private final int[] con2;
         private final int[] order;
@@ -2303,8 +2832,13 @@ public class Qingguoduanju extends Spider {
         private final int[][] keys;
 
         AesV3(byte[] key, int khronos) {
+            this(key, khronos, false);
+        }
+
+        AesV3(byte[] key, int khronos, boolean v5) {
+            this.v5 = v5;
             wordSize = khronos & 3;
-            box = Arrays.copyOfRange(SBOX, wordSize * 256, (wordSize + 1) * 256);
+            box = Arrays.copyOfRange(v5 ? V5_SBOX : SBOX, wordSize * 256, (wordSize + 1) * 256);
             int[][] cons = {{1, 0, 2, 3}, {1, 3, 0, 2}, {0, 1, 3, 2}, {1, 0, 2, 3}};
             int[][] cons2 = {{1, 0, 2, 3}, {2, 0, 3, 1}, {0, 1, 3, 2}, {1, 0, 2, 3}};
             int[][] orders = {
@@ -2313,10 +2847,18 @@ public class Qingguoduanju extends Spider {
                     {0, 9, 14, 7, 4, 13, 2, 11, 8, 1, 6, 3, 12, 5, 10, 15},
                     {0, 9, 14, 11, 4, 13, 2, 7, 8, 1, 6, 15, 12, 5, 10, 3},
             };
-            con2 = cons2[wordSize];
-            order = orders[wordSize];
+            int[][] cons5 = {{2, 0, 3, 1}, {1, 3, 2, 0}, {3, 2, 1, 0}, {2, 3, 1, 0}};
+            int[][] orders5 = {
+                    {0, 9, 14, 15, 4, 13, 2, 7, 8, 1, 6, 3, 12, 5, 10, 11},
+                    {0, 9, 14, 11, 4, 13, 2, 3, 8, 1, 6, 15, 12, 5, 10, 7},
+                    {0, 9, 14, 3, 4, 13, 2, 15, 8, 1, 6, 11, 12, 5, 10, 7},
+                    {0, 9, 14, 15, 4, 13, 2, 3, 8, 1, 6, 11, 12, 5, 10, 7},
+            };
+            con2 = v5 ? cons5[wordSize] : cons2[wordSize];
+            order = v5 ? orders5[wordSize] : orders[wordSize];
+            int[] inits5 = {0xbbb5de72, 0xd4638d5b, 0x92a5f73b, 0x89f8a1c9};
             int[] inits = {0xca025ddc, 0x823dc546, 0xc9420583, 0xc298225f};
-            init = inits[wordSize];
+            init = (v5 ? inits5 : inits)[wordSize];
             byte[] initial = new byte[16];
             for (int i = 0; i < 4; i++) System.arraycopy(le32(init), 0, initial, i * 4, 4);
             byte[] expanded = new byte[48];
@@ -2407,16 +2949,40 @@ public class Qingguoduanju extends Spider {
 
         byte[] encrypt(byte[] source, byte[] iv) {
             byte[] plaintext = new byte[32];
+            if (v5) {
+                // 2026-11-24 蓝图 AesV3.kt v5 wire/compact（{6,5,3,4,2,7,1,0}/{1,7,3,6,2,0,4,5}），通用位循环 1:1
+                int[] wire = {6, 5, 3, 4, 2, 7, 1, 0};
+                int[] compact = {1, 7, 3, 6, 2, 0, 4, 5};
+                for (int i = 0; i < 31; i++) {
+                    for (int j = 0; j < 8; j++) {
+                        plaintext[i] = (byte) (u(plaintext[i])
+                                | ((u(source[i * 8 + j]) >>> wire[j]) & 1) << compact[j]);
+                    }
+                }
+                plaintext[31] = 1;
+                byte[] first = block(xorOf(plaintext, 0, 16, iv));
+                byte[] key = concat(first, block(xorOf(plaintext, 16, 16, first)));
+                byte[] out = source.clone();
+                for (int i = 0; i < 31; i++) {
+                    for (int j = 0; j < 8; j++) {
+                        int at = i * 8 + j;
+                        out[at] = (byte) ((u(out[at]) & ~(1 << wire[j]))
+                                | (((u(key[i]) >>> compact[j]) & 1) << wire[j]));
+                    }
+                }
+                return concat(new byte[]{key[31]}, out);
+            }
             for (int i = 0; i < 31; i++) {
-                int at = i * 8;
-                int n0 = (u(source[at]) >> 4) & 2;
-                int n1 = n0 | (u(source[at + 1]) & 64);
-                int n2 = n1 | ((u(source[at + 2]) >> 2) & 1);
-                int n3 = n2 | ((u(source[at + 3]) << 3) & 128);
-                int n4 = n3 | ((u(source[at + 4]) >> 1) & 4);
-                int n5 = n4 | ((u(source[at + 5]) << 3) & 16);
-                int n6 = n5 | ((u(source[at + 6]) << 5) & 32);
-                plaintext[i] = (byte) (n6 | ((u(source[at + 7]) >> 4) & 8));
+            int at = i * 8;
+            int n0 = (u(source[at]) >> 4) & 2;
+            int n1 = n0 | (u(source[at + 1]) & 64);
+            int n2 = n1 | ((u(source[at + 2]) >> 2) & 1);
+            int n3 = n2 | ((u(source[at + 3]) << 3) & 128);
+            int n4 = n3 | ((u(source[at + 4]) >> 1) & 4);
+            int n5 = n4 | ((u(source[at + 5]) << 3) & 16);
+            int n6 = n5 | ((u(source[at + 6]) << 5) & 32);
+            int n7 = n6 | ((u(source[at + 7]) >> 4) & 8);
+            plaintext[i] = (byte) n7;
             }
             plaintext[31] = 1;
             byte[] key = new byte[32];
@@ -2510,6 +3076,86 @@ public class Qingguoduanju extends Spider {
             System.arraycopy(le32(w ^ khronos), 0, prefix, i, 4); // cjs readUInt32LE 小端
         }
         byte[] tail = {(byte) (random & 255), (byte) ((random >> 8) & 255), 0, 1};
+        return Base64.encodeToString(concat(prefix, concat(tail, encrypted)), Base64.NO_WRAP);
+    }
+
+    // ---- v5 x-medusa（2026-11-24 蓝图 Signer.medusaV5 1:1 移植，GPL-3.0；上游 11-23 起仅放行 v5） ----
+
+    /**
+     * v5 medusa 签名（蓝图 medusaV5 口径）：message 骨架 v04.10.03 协议——f1=V5_MAGIC、f2=5、
+     * f6=V5_LICENSE、f8="v04.10.03-ml-android"、f9=0x040a0300、f21=V5_FIELD21(312，2026-11-24
+     * dcbda1f 定位的关键字段)；设备身份明文（f4/f5/f23.deviceInfo）必须与 query 注册身份一致；
+     * 身份取 values（query 参数集）而非静态表（蓝图 medusa(..., if (mobileV5) values else null)）。
+     * packed 首字节 0xca（旧协议 0x35），AES 外层密钥/IV 派生自 V5_SIGN_KEY 的 MD5 分段。
+     */
+    static String medusaV5(String url, byte[] body, int ts, Map<String, String> who) {
+        String queryStr = url.substring(url.indexOf('?') + 1);
+        byte[] querySm3 = sm3(queryStr.getBytes(StandardCharsets.UTF_8));
+        byte[] bodyMd5 = body != null && body.length > 0 ? digest("MD5", body) : new byte[16];
+        byte[] f13 = hashF13v5(querySm3, bodyMd5, ts);
+        byte[] flags = new byte[8];
+        String version = who.get("version_name");
+        // aid 参数化（2026-11-24 西红柿移植）：novelapp=1967 / novelread=8662；medusa 明文 f3/f4
+        // 必须与 query aid 一致（服务端核对签名明文与请求参数）。
+        String aid = who.containsKey("aid") && who.get("aid") != null ? who.get("aid") : "8662";
+        byte[] deviceInfo = proto(
+                protoFieldSint(1, 1), protoFieldSint(2, 2), protoFieldStr(3, aid),
+                protoFieldStr(4, who.get("device_id")), protoFieldStr(5, V5_PROCESS_NONCE),
+                protoFieldStr(6, "!noperm!"), protoFieldStr(12, "Asia/Shanghai,8"),
+                protoFieldStr(13, "zh_CN"), protoFieldStr(22, who.get("os_version")),
+                protoFieldSint(25, V5_PROCESS_STARTED), protoFieldStr(30, who.get("device_type")),
+                protoFieldStr(31, "HONOR"), protoFieldStr(32, who.get("device_type")),
+                protoFieldStr(34, "HONOR"));
+        byte[] env = proto(
+                protoFieldStr(6, "v04.10.03.04-bugfix"), protoFieldStr(8, who.get("channel")),
+                protoFieldBytes(12, deviceInfo), protoFieldStr(14, version));
+        byte[] nested = proto(protoFieldSint(1, 1), protoFieldSint(2, 1),
+                protoFieldSint(3, 1), protoFieldSint(5, 1));
+        int messageRand = (int) (long) (RAND.next() * 4294967296.0);
+        byte[] message = proto(
+                protoFieldBytes(1, V5_MAGIC),
+                protoFieldSint(2, 5),
+                protoFieldSint(3, messageRand & 0xFFFFFFFFL),
+                protoFieldStr(4, aid),
+                protoFieldStr(5, who.get("device_id")),
+                protoFieldStr(6, V5_LICENSE),
+                protoFieldStr(7, version),
+                protoFieldStr(8, "v04.10.03-ml-android"),
+                protoFieldSint(9, 0x040a0300),
+                protoFieldBytes(10, flags),
+                protoFieldSint(12, ts & 0xFFFFFFFFL),
+                protoFieldBytes(13, f13),
+                protoFieldBytes(14, Arrays.copyOf(querySm3, 6)),
+                protoFieldBytes(15, nested),
+                protoFieldSint(17, ts & 0xFFFFFFFFL),
+                protoFieldStr(20, "none"),
+                protoFieldSint(21, V5_FIELD21),
+                protoFieldBytes(23, env),
+                protoFieldStr(24, "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,\"vpn\":0,"
+                        + "\"kd\":0,\"dyn\":\"\",\"do\":1,\"tk\":true}"));
+        int nonce = (int) (long) (RAND.next() * 4294967296.0);
+        byte[] hash = sm3(concat(concat(V5_SIGN_KEY, le32(nonce)), V5_SIGN_KEY));
+        int high = (nonce >>> 16) & 255;
+        int seedV = ~(((high << 11) | (nonce >>> 24)) ^ (high >>> 5) ^ high);
+        byte[] seed = le32(seedV);
+        byte[] transformed = concat(flags, xmxor(message, hash));
+        for (int i = 0, j2 = transformed.length - 1; i < j2; i++, j2--) {
+            byte t2 = transformed[i];
+            transformed[i] = transformed[j2];
+            transformed[j2] = t2;
+        }
+        for (int i = 0; i < transformed.length; i++) transformed[i] ^= seed[(~i) & 3];
+        int check = 0x18000001 | ((u(querySm3[0]) & 63) << 14) | ((u(f13[0]) & 63) << 8);
+        int xmRand = (int) (long) (RAND.next() * 4294967296.0);
+        byte[] packed = concat(new byte[]{(byte) 0xca},
+                concat(le32(xmRand), concat(le32(check), concat(transformed,
+                        new byte[]{(byte) ((nonce >>> 16) & 255), (byte) ((nonce >>> 24) & 255)}))));
+        byte[] encrypted = new AesV3(digest("MD5", Arrays.copyOfRange(V5_SIGN_KEY, 0, 16)), ts, true)
+                .encrypt(packed, digest("MD5", Arrays.copyOfRange(V5_SIGN_KEY, 16, 32)));
+        byte[] prefix = concat(le32(5), V5_MAGIC);
+        byte[] tsLe = le32(ts);
+        for (int i = 0; i < prefix.length; i++) prefix[i] = (byte) (u(prefix[i]) ^ u(tsLe[i & 3]));
+        byte[] tail = {(byte) (nonce & 255), (byte) ((nonce >>> 8) & 255), 0, 1};
         return Base64.encodeToString(concat(prefix, concat(tail, encrypted)), Base64.NO_WRAP);
     }
 
@@ -3088,48 +3734,61 @@ public class Qingguoduanju extends Spider {
         try {
             String id = ids.get(0);
             fileLog("detailContent enter id=" + id);
-            // superguoguo 免签主路：H5 album-share SSR 单次拿 series_data + chapter_ids 全集（失败回落官网 SSR）
-            JSONObject sd = null;
+            // 2026-11-27~11-28 蓝本 0.1.41 + 官网现状：网页详情 404/500 空壳、vid_list 缩水且 v1_
+            // 前缀（播放接口不认），App 目录接口是唯一完整分集来源；book_info 提供剧名/封面/简介。
+            JSONObject dir = appDirectory(id);
+            JSONArray dirVids = dir.optJSONArray("vids");
             List<String> vids = new ArrayList<String>();
+            for (int i = 0; dirVids != null && i < dirVids.length(); i++) {
+                String v = dirVids.optString(i, "");
+                if (!v.isEmpty()) vids.add(v);
+            }
+            if (!vids.isEmpty()) fileLog("detailContent vids from appDirectory n=" + vids.size());
+            JSONObject sd = null; // 网页兜底元数据（book_info 缺失时用）
             try {
                 JSONObject h5 = h5Album(id);
-                sd = h5.optJSONObject("sd");
+                if (sd == null) sd = h5.optJSONObject("sd");
                 JSONArray cv = h5.optJSONArray("vids");
-                for (int i = 0; cv != null && i < cv.length(); i++) {
-                    String v = cv.optString(i, "");
-                    if (!v.isEmpty()) vids.add(v);
-                }
-            } catch (Throwable t) {
-                fileLog("h5Album FAIL id=" + id + " → 官网兜底 : " + t.getClass().getSimpleName() + ": " + t.getMessage());
-            }
-            // 官网 SSR 兜底：详情元数据与分集 vid 同源（此前抓两次，弱网下易触发壳 30s 超时）
-            if (sd == null || vids.isEmpty()) {
-                JSONObject data = router(SITE + "/detail?series_id=" + id);
-                sd = seriesDetailOf(data);
-                if (sd == null) throw new RuntimeException("seriesDetail missing (loaderData keys: " + keysOf(data) + ")");
-                vids = vidsOf(sd);
-                if (vids.isEmpty() && sd.optJSONArray("episodeVids") != null) {
-                    JSONArray ev = sd.optJSONArray("episodeVids");
-                    for (int i = 0; i < ev.length(); i++) {
-                        String v = ev.optString(i, "");
+                if (vids.isEmpty()) {
+                    for (int i = 0; cv != null && i < cv.length(); i++) {
+                        String v = cv.optString(i, "");
                         if (!v.isEmpty()) vids.add(v);
                     }
                 }
+            } catch (Throwable t) {
+                fileLog("h5Album FAIL id=" + id + "（元数据兜底跳过）: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            if (vids.isEmpty()) throw new RuntimeException("vid_list missing");
+            // 官网 SSR 兜底（11-28 起常 404/500 空壳，异常不得阻断分集主路）
+            if (sd == null && vids.isEmpty()) {
+                try {
+                    JSONObject data = router(SITE + "/detail?series_id=" + id);
+                    sd = seriesDetailOf(data);
+                    if (sd != null) {
+                        vids = vidsOf(sd);
+                        if (vids.isEmpty() && sd.optJSONArray("episodeVids") != null) {
+                            JSONArray ev = sd.optJSONArray("episodeVids");
+                            for (int i = 0; i < ev.length(); i++) {
+                                String v = ev.optString(i, "");
+                                if (!v.isEmpty()) vids.add(v);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    fileLog("官网 SSR 兜底 FAIL id=" + id + " : " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                }
+            }
+            if (vids.isEmpty()) throw new RuntimeException("vid_list missing（appDirectory/H5/官网全部失败）");
 
-            // 字段兼容：H5 用 title/serial_count，官网用 series_title/episode_cnt
-            int count = sd.optInt("episode_cnt", sd.optInt("series_episode_cnt", 0));
-            if (count == 0) count = sd.optInt("serial_count", 0);
-            if (count == 0) {
-                JSONObject info = sd.optJSONObject("series_episode_info");
-                if (info != null) count = info.optInt("episode_cnt", 0);
-            }
-            String badge = sd.optString("episode_right_text", "");
-            if (badge.isEmpty() && count > 0) badge = "全 " + count + " 集";
-            Series s = new Series(id,
-                    sd.optString("series_title", sd.optString("series_name", sd.optString("title", ""))),
-                    sd.optString("series_cover", ""), sd.optString("series_intro", ""), badge, "");
+            // 元数据：book_info 优先（App 目录接口）→ 网页 sd → 占位
+            JSONObject book = dir.optJSONObject("book");
+            String name = book != null ? book.optString("book_name", "") : "";
+            String cover = book != null ? book.optString("thumb_url", "") : "";
+            String intro = book != null ? book.optString("book_abstract_v2", book.optString("abstract", "")) : "";
+            if (name.isEmpty() && sd != null) name = sd.optString("series_title", sd.optString("series_name", sd.optString("title", "")));
+            if (cover.isEmpty() && sd != null) cover = sd.optString("series_cover", "");
+            if (intro.isEmpty() && sd != null) intro = sd.optString("series_intro", "");
+            if (name.isEmpty()) name = "红果短剧 " + id;
+            String badge = "全 " + vids.size() + " 集";
 
             StringBuilder play = new StringBuilder();
             for (int i = 0; i < vids.size(); i++) {
@@ -3143,10 +3802,10 @@ public class Qingguoduanju extends Spider {
 
             JSONObject v = new JSONObject();
             v.put("vod_id", id);
-            v.put("vod_name", s.name);
-            v.put("vod_pic", s.cover);
-            v.put("vod_content", s.intro);
-            v.put("vod_remarks", s.badge);
+            v.put("vod_name", name);
+            v.put("vod_pic", cover);
+            v.put("vod_content", intro);
+            v.put("vod_remarks", badge);
             v.put("type_id", "hot");
             v.put("type_name", "短剧");
             v.put("vod_play_from", "青果短剧");
@@ -3158,7 +3817,7 @@ public class Qingguoduanju extends Spider {
             list.put(v);
             root.put("list", list);
             Log.e(TAG, "detailContent id=" + id + " vids=" + vids.size());
-            fileLog("detailContent done id=" + id + " name=" + s.name + " vids=" + vids.size()
+            fileLog("detailContent done id=" + id + " name=" + name + " vids=" + vids.size()
                     + " outLen=" + root.length() + " cost=" + (System.currentTimeMillis() - t0) + "ms");
             // 详情页打开即后台预热前 3 集（蓝本 maybePrefetch 思路）：用户浏览详情的几秒内数据就绪，点播秒回
             primeEpisodes(vids, "detail:" + id);

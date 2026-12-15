@@ -53,13 +53,20 @@ public final class MuseApi {
         public final String name;
         public final String singer;
         public final String singerImage;
+        /** 伴奏可用标志（mad-api 下发，>0 视为有伴奏；本地库同名列直接映射）。 */
+        public final int accomp;
 
         Song(String id, String tid, String name, String singer, String singerImage) {
+            this(id, tid, name, singer, singerImage, 0);
+        }
+
+        public Song(String id, String tid, String name, String singer, String singerImage, int accomp) {
             this.id = id;
             this.tid = tid;
             this.name = name;
             this.singer = singer;
             this.singerImage = singerImage;
+            this.accomp = accomp;
         }
     }
 
@@ -215,6 +222,23 @@ public final class MuseApi {
         return parseSongs(resp);
     }
 
+    /**
+     * 按歌单拉歌曲列表（官方分类榜/歌单）。
+     * playlist_id 支持两种格式（2026-11-17 探针实证）：
+     *   uuid（劲歌热舞 cfbab496-…、新歌榜 4f7e54dc-…）与
+     *   qq_top_N / song_opera_playlist_xxx（热歌榜 qq_top_26 等，官方每日从 QQ 同步的固定 id）。
+     * 服务端按官方榜单排序返回；无该歌单时返回空 list（errcode=0）。
+     */
+    public Song[] getSongsByPlaylist(String playlistId, int pageIndex, int pageCount) throws Exception {
+        ensureLogin();
+        JSONObject req = new JSONObject();
+        req.put("playlist_id", playlistId);
+        req.put("page_index", pageIndex);
+        req.put("page_count", pageCount);
+        JSONObject resp = new JSONObject(post(MCONN + "/v3/song/get-page", req.toString(), true));
+        return parseSongs(resp);
+    }
+
     /** 分页获取歌手列表，keyword 非空时为歌手搜索。 */
     public Singer[] getSingers(String keyword, int pageIndex, int pageCount) throws Exception {
         ensureLogin();
@@ -257,7 +281,8 @@ public final class MuseApi {
                     s.optString("tid", ""),
                     s.optString("name", ""),
                     singer,
-                    singerImg
+                    singerImg,
+                    s.optInt("accomp", 0)
             );
         }
         return songs;

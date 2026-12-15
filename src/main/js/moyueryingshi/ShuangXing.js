@@ -27,7 +27,8 @@
  * 宿主依赖：req/console。
  */
 
-import { httpGet, bodyOf, javaUrlEncode, vod, log } from './muCore.js';
+import { httpGet, bodyOf, javaUrlEncode, vod, playData, log } from './muCore.js';
+import { groupsOf as cloudEngineGroups, playerContent as cloudEnginePlay, isCloudId as cloudIsCloudId } from './cloudCore.js';
 
 const BASE = 'https://1.star2.cn';
 
@@ -71,7 +72,8 @@ function fetchCookie() {
 // 类型后交对应 provider 解析文件清单（PlayGroup.from=分组名 / PlayGroup.url=清单）。
 // JS 未移植 provider 层 → 等价于 Java 未配置网盘授权时的空解析：分组恒空 → join 为 ""。
 function cloudGroups(links) {
-    return [];
+    // 云盘引擎（2026-11-24 接入）：夸克/UC/123 分享 → 展开文件清单分组；未接入盘跳过
+    try { return cloudEngineGroups(links); } catch (e) { return []; }
 }
 
 function playFromOf(links) {
@@ -82,7 +84,24 @@ function playUrlOf(links) {
     try { return cloudGroups(links).map(g => g.url).join('$$$'); } catch (e) { return ''; }
 }
 
-/** Java ShuangXing.h(str)：href="http 切片，收集 8 大网盘域或 123pan 系域名的链接（去重保序）。 */
+/** Cloud.playerContent 网盘取流引擎未移植（与 WoNiu/FishCloud 等已 JS 化源同口径）：
+ *  flag 为网盘片源 → 提示授权（Java Cloud.$host$62d5eed2b06b9d14 未授权分支同文案）；
+ *  直链片源 → 原样透传。本源 detail 网盘引擎空解析恒 play_from=""，此为壳聚合兜底。 */
+function cloudPlayerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链（缓存 45min）；非引擎 id 走原授权判定/透传
+    try {
+        if (cloudIsCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        log('cloud play FAIL', e && e.message);
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
+    const PAN_TOKENS = ['quark', 'uc', 'ali', 'tianyi', 'yidong', 'baidu', 'xunlei', '115', 'pan123', 'guangya'];
+    const f = String(flag || '').toLowerCase();
+    for (let i = 0; i < PAN_TOKENS.length; i++) {
+        if (f.indexOf(PAN_TOKENS[i]) >= 0) return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
+    }
+    return JSON.stringify(playData(flag, id, {}));
+}
 function collectPanLinks(html) {
     const PAN_DOMAINS = ['pan.quark.cn', 'pan.baidu.com', 'alipan.com', 'aliyundrive.com', 'drive.uc.cn', 'cloud.189.cn', '115.com', '115cdn.com'];
     const out = [];
@@ -265,5 +284,14 @@ export default {
     search(key, quick, pg) {
         // 两参/三参 searchContent 均走 l(key)，忽略 quick/pg
         return searchContent(key);
+    },
+
+    play(flag, id, vipFlags) {
+        try {
+            return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
     },
 };

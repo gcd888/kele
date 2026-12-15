@@ -28,7 +28,8 @@
  */
 
 import cheerio from '../lib/cheerio.min.js';
-import { httpGet, bodyOf, javaUrlEncode, vod, log } from './muCore.js';
+import { httpGet, bodyOf, javaUrlEncode, vod, playData, log } from './muCore.js';
+import { groupsOf as cloudEngineGroups, playerContent as cloudEnginePlay, isCloudId as cloudIsCloudId } from './cloudCore.js';
 
 const BASE = 'https://dyyjv.com';
 
@@ -58,7 +59,8 @@ function ownText(el) {
 // 类型后交对应 provider 解析文件清单（PlayGroup.from=分组名 / PlayGroup.url=清单）。
 // JS 未移植 provider 层 → 等价于 Java 未配置网盘授权时的空解析：分组恒空 → join 为 ""。
 function cloudGroups(links) {
-    return [];
+    // 云盘引擎（2026-11-24 接入）：夸克/UC/123 分享 → 展开文件清单分组；未接入盘跳过
+    try { return cloudEngineGroups(links); } catch (e) { return []; }
 }
 
 function playFromOf(links) {
@@ -219,6 +221,25 @@ function detailContent(id) {
     return JSON.stringify({ list: [v] });
 }
 
+/** Cloud.playerContent 网盘取流引擎未移植（与 WoNiu/FishCloud 等已 JS 化源同口径）：
+ *  flag 为网盘片源 → 提示授权（Java Cloud.$host$62d5eed2b06b9d14 未授权分支同文案）；
+ *  直链片源 → 原样透传。本源 detail 网盘引擎空解析恒 play_from=""，此为壳聚合兜底。 */
+function cloudPlayerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链（缓存 45min）；非引擎 id 走原授权判定/透传
+    try {
+        if (cloudIsCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        log('cloud play FAIL', e && e.message);
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
+    const PAN_TOKENS = ['quark', 'uc', 'ali', 'tianyi', 'yidong', 'baidu', 'xunlei', '115', 'pan123', 'guangya'];
+    const f = String(flag || '').toLowerCase();
+    for (let i = 0; i < PAN_TOKENS.length; i++) {
+        if (f.indexOf(PAN_TOKENS[i]) >= 0) return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
+    }
+    return JSON.stringify(playData(flag, id, {}));
+}
+
 export default {
     init(ext) {
         // Java super.init(context, str)（网盘授权装配，未移植）
@@ -241,5 +262,14 @@ export default {
     search(key, quick, pg) {
         // 2 参 → k(key, "1")；3 参 → k(key, pg)
         return searchContent(key, quick, pg);
+    },
+
+    play(flag, id, vipFlags) {
+        try {
+            return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
     },
 };

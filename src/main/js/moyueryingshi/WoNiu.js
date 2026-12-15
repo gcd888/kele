@@ -23,6 +23,7 @@
  */
 
 import { httpGet, httpPost, bodyOf, headersOf, javaUrlEncode, vod, pageData, detailData, playData } from './muCore.js';
+import { groupsOf as cloudEngineGroups, playerContent as cloudEnginePlay, isCloudId as cloudIsCloudId } from './cloudCore.js';
 import { bytesToB64, b64ToBytes, utf8ToBytes } from '../lib/binutil.js';
 import cheerio from '../lib/cheerio.min.js';
 
@@ -500,7 +501,10 @@ function fishpsPatch(res, arr) {
 // ============================ Cloud 等价层（网盘线路组装/播放路由） ============================
 
 /** Cloud.c(list)：分类+开关+命名保留；网盘驱动解析 JS 未移植 → 与未授权分支一致返回空线路。 */
-function cloudPlayGroups(links) { return []; }
+function cloudPlayGroups(links) {
+    // 云盘引擎（2026-11-24 接入）：夸克/UC/123 分享 → 展开文件清单分组；未接入盘跳过
+    try { return cloudEngineGroups(links).map(g => ({ name: g.from, url: g.url })); } catch (e) { return []; }
+}
 function cloudPlayFrom(links) { try { return cloudJoinGroups(cloudPlayGroups(links), true); } catch (e) { return ''; } }
 function cloudPlayUrls(links) { try { return cloudJoinGroups(cloudPlayGroups(links), false); } catch (e) { return ''; } }
 function cloudJoinGroups(groups, names) {
@@ -542,6 +546,12 @@ function cloudDetail(list) {
 /** Cloud.playerContent：JS 无驱动 → 已知网盘旗标按未授权报错；其余按直链兜底（Java 反编译
  *  return str 疑为 jadx 变量混淆，直链语义应为返回播放 id，按 str2 实现）。 */
 function cloudPlayerContent(flag, id) {
+    // 云盘引擎（2026-11-24 接入）：b64id → 直链（缓存 45min）；非引擎 id 走原授权判定/透传
+    try {
+        if (cloudIsCloudId(id)) return cloudEnginePlay(flag, id);
+    } catch (e) {
+        return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+    }
     const drive = cloudFlagDriveType(flag);
     if (drive) return JSON.stringify({ list: [], msg: '请先完成网盘授权' });
     return JSON.stringify(playData(flag, id, {}));

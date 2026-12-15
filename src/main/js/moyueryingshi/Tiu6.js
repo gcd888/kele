@@ -24,6 +24,7 @@
 
 import cheerio from '../lib/cheerio.min.js';
 import { httpGet, httpPost, bodyOf, homeData, vod, pageData, playData, javaUrlEncode, tryParse, log } from './muCore.js';
+import { groupsOf as cloudGroupsOf, playerContent as cloudPlayerContent, isCloudId } from './cloudCore.js';
 import { bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from '../lib/binutil.js';
 
 // ============================ 基础工具（merge.* 映射） ============================
@@ -509,7 +510,11 @@ function detailContent(list) {
         if (item.d) sb += ' · ' + item.d;
         sb += '\n' + item.b + '\n\n';
     }
-    const from = cloudFromUrls(links);
+    // 云盘引擎（2026-11-24 接入）：清单展开优先，未识别盘回退降级映射
+    const engineGroups = cloudGroupsOf(links);
+    const from = engineGroups.length
+        ? { from: engineGroups.map(g => g.from).join('$$$'), url: engineGroups.map(g => g.url).join('$$$') }
+        : cloudFromUrls(links);
     const v = vod(id, kw, firstPic, links.length + '个网盘资源', {
         vod_play_from: from.from,
         vod_play_url: from.url,
@@ -586,7 +591,13 @@ export default {
     },
 
     play(flag, id, vipFlags) {
-        // Cloud.playerContent：未识别播放 id 原样 return str（Java 同路径）
+        // 云盘引擎 b64id → 取直链；旧格式原始链接 id → 透传（Java 未识别 return str 同路径）
+        try {
+            if (isCloudId(id)) return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('cloud play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
         return JSON.stringify(playData(flag, id, {}));
     },
 };

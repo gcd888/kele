@@ -23,6 +23,7 @@
 
 import cheerio from '../lib/cheerio.min.js';
 import { httpGet, bodyOf, homeData, vod, pageData, playData, javaUrlEncode, tryParse, log } from './muCore.js';
+import { groupsOf as cloudGroupsOf, playerContent as cloudPlayerContent, isCloudId } from './cloudCore.js';
 
 // ============================ 基础工具（merge.* 映射） ============================
 
@@ -391,9 +392,20 @@ function detailContent(list) {
         let links = clipList($('.module-row-text'));
         if (!links.length) links = clipList($('.down-card-copy[data-clipboard-text]'));
         for (let i = 0; i < links.length; i++) links[i] = str(links[i]).trim();
-        const from = cloudFromUrls(links);
-        v.vod_play_from = from.from;
-        v.vod_play_url = from.url;
+        // 云盘引擎（2026-11-24 接入）：识别到已支持盘（夸克/UC/123）→ 展开文件清单分组；
+        // 未识别/未接入盘 → 回退原始链接行（Java 对未识别播放 id 本就 return str，推送/外部解析可用）
+        const engineGroups = cloudGroupsOf(links);
+        let from, url;
+        if (engineGroups.length) {
+            from = engineGroups.map(g => g.from).join('$$$');
+            url = engineGroups.map(g => g.url).join('$$$');
+        } else {
+            const fallback = cloudFromUrls(links);
+            from = fallback.from;
+            url = fallback.url;
+        }
+        v.vod_play_from = from;
+        v.vod_play_url = url;
         // .video-info-item 二次填充（旧模板字段）
         $('.video-info-item').each(function (i, n) {
             const el = $('.video-info-item').eq(i);
@@ -464,7 +476,13 @@ export default {
     },
 
     play(flag, id, vipFlags) {
-        // Cloud.playerContent：未识别播放 id 原样 return str（Java 同路径）
+        // 云盘引擎 b64id → 取直链；旧格式原始链接 id → 透传（Java 未识别 return str 同路径）
+        try {
+            if (isCloudId(id)) return cloudPlayerContent(flag, id);
+        } catch (e) {
+            log('cloud play FAIL', e && e.message);
+            return JSON.stringify({ list: [], msg: '播放失败：' + (e && e.message ? e.message : '') });
+        }
         return JSON.stringify(playData(flag, id, {}));
     },
 };

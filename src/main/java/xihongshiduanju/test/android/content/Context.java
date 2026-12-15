@@ -13,8 +13,12 @@ public class Context {
     }
 
     public SharedPreferences getSharedPreferences(String name, int mode) {
-        return STORES.computeIfAbsent(name, k -> new HashMap<>()) != null
-                ? new MemPrefs(STORES.get(name)) : null;
+        Map<String, String> store = STORES.get(name);
+        if (store == null) {
+            store = new HashMap<>();
+            STORES.put(name, store);
+        }
+        return new MemPrefs(store);
     }
 
     public interface SharedPreferences {
@@ -24,6 +28,8 @@ public class Context {
 
         interface Editor {
             Editor putString(String key, String value);
+
+            Editor remove(String key);
 
             void apply();
         }
@@ -44,6 +50,11 @@ public class Context {
             return new Editor() {
                 public Editor putString(String key, String value) {
                     store.put(key, value);
+                    return this;
+                }
+
+                public Editor remove(String key) {
+                    store.remove(key);
                     return this;
                 }
 

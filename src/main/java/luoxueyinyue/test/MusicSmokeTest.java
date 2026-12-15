@@ -95,9 +95,10 @@ public class MusicSmokeTest {
         System.out.println("---- [all 聚合源] ----");
         try {
             String home = MusicCore.homeContent("all", true);
-            require(home.contains("热歌榜") && home.contains("芸朵歌单")
-                    && home.contains("小枸歌单") && home.contains("秋秋榜单")
-                    && home.contains("蜗牛榜单") && home.contains("小蜜榜单"), "all homeContent 谐音六分类");
+            require(home.contains("芸朵歌单") && home.contains("小枸歌单")
+                    && home.contains("秋秋歌单") && home.contains("蜗牛歌单") && home.contains("小蜜歌单"),
+                    "all homeContent 五歌单 tab");
+            require(!home.contains("热歌榜"), "all homeContent 已去热歌榜 tab（排行榜由壳侧 Dock 承载）");
             String kgPage = MusicCore.categoryContent("all", "kugou", "1", false, null);
             if (kgPage.contains("kugou_playlist_")) {
                 pass++;
@@ -112,7 +113,7 @@ public class MusicSmokeTest {
             String rankPage = MusicCore.categoryContent("all", "migu_rank", "1", false, null);
             require(rankPage.contains("toplist_"), "all migu_rank 目录");
             String hot = MusicCore.categoryContent("all", "hot", "1", false, null);
-            require(hot.contains("vod_id"), "all hot tab（六平台合并去重）");
+            require(hot.contains("vod_id"), "all hot 路由兜底（tab 已去，路由保留）");
             System.out.println("  hot 合并 OK: items=" + (hot.split("vod_id").length - 1));
             List<MusicCore.Song> ne = MusicCore.searchOne("netease", "晴天");
             require(!ne.isEmpty(), "all netease search for player");

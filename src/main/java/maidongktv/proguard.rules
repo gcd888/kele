@@ -1,6 +1,9 @@
 # R8 keep 规则：纯改名混淆（-dontshrink -dontoptimize）
 # 入口类：壳 JarLoader 按 "com.github.catvod.spider." + csp_ 后缀反射加载，类名与 public 方法不可改
 -keep public class com.github.catvod.spider.Maidongktv* { public *; }
-# 桩基类：运行时由壳 DexClassLoader 提供真类，壳还会反射访问 siteKey/empty 等 public 成员
--keep public class com.github.catvod.crawler.Spider { public *; }
+# 桩基类：运行时由壳 DexClassLoader 提供真类（同名类委托壳加载），字段名必须与壳完全一致——
+# 壳端 proguard-rules.pro 对 com.github.catvod.crawler.* 全量 keep（debug 未混淆、release keep），
+# 因此桩的全部成员（含 protected static mContext）都不可改名，否则 jar 内引用错配
+# NoSuchFieldError（2026-11-24 模拟器实证：protected 被 R8 改名 a → homeContent 即崩）。
+-keep public class com.github.catvod.crawler.Spider { *; }
 -keepattributes Signature,InnerClasses,EnclosingMethod

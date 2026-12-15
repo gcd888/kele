@@ -93,10 +93,19 @@ function buildHttpBody(options) {
     if (options.bodyB64) {
         // 壳 bodyB64 通道对齐：base64 → 原字节（Req.bodyB64 → Connect Base64.decode）
         const ctype = options.headers && (options.headers['Content-Type'] || options.headers['content-type']);
+        // 复刻 Connect.getPostBody：body/bodyB64 仅在 headers 含 Content-Type 时才发送，否则静默发空 body
+        if (!ctype) {
+            console.warn('[host-shield] POST bodyB64 缺 Content-Type 头 → 壳会静默丢弃 body（发空 body）');
+            return { body: undefined, ctype: undefined };
+        }
         return { body: Buffer.from(options.bodyB64, 'base64'), ctype };
     }
     if (options.body !== undefined && options.body !== null) {
         const ctype = options.headers && (options.headers['Content-Type'] || options.headers['content-type']);
+        if (!ctype) {
+            console.warn('[host-shield] POST body 缺 Content-Type 头 → 壳会静默丢弃 body（发空 body）');
+            return { body: undefined, ctype: undefined };
+        }
         // 字节数组 body（二进制协议，如 ttEncrypt 注册体）：node fetch 原生支持 Uint8Array
         const raw = typeof options.body === 'string' ? String(options.body)
             : (Array.isArray(options.body) ? Buffer.from(options.body) : Buffer.from(options.body));
@@ -378,9 +387,31 @@ export function installHostGlobals() {
     g.rsaEncrypt = rsaEncrypt;
     g.rsaDecrypt = rsaDecrypt;
     g.local = {
-        get: (k, def) => (Object.prototype.hasOwnProperty.call(localStore, k) ? localStore[k] : (def === undefined ? '' : def)),
-        set: (k, v) => { localStore[k] = v; localDirty = true; },
-        delete: (k) => { delete localStore[k]; localDirty = true; },
+        // 壳 local.java 真实签名：get(key,key2)=2参 / set(key,key2,value)=3参 / delete(key,key2)=2参，
+        // Hawk key 为 jsRuntime_{key}_{key2}，get 缺省回 ""。参数个数不符经 bind() 反射
+        // 抛 IllegalArgumentException 被静默吞（no-op 返回 null）——桩复刻该行为并打告警。
+        get: (k, k2) => {
+            const key = String(k) + '|' + String(k2 === undefined ? '' : k2);
+            return Object.prototype.hasOwnProperty.call(localStore, key) ? localStore[key] : '';
+        },
+        set: function (k, k2, v) {
+            if (arguments.length < 3) {
+                console.warn('[host-shield] local.set 参数个数=' + arguments.length + ' → 壳反射静默失败（应 3 参）key=' + k);
+                return null;
+            }
+            localStore[String(k) + '|' + String(k2)] = String(v);
+            localDirty = true;
+            return null;
+        },
+        delete: function (k, k2) {
+            if (arguments.length < 2) {
+                console.warn('[host-shield] local.delete 参数个数=' + arguments.length + ' → 壳反射静默失败（应 2 参）key=' + k);
+                return null;
+            }
+            delete localStore[String(k) + '|' + String(k2)];
+            localDirty = true;
+            return null;
+        },
     };
     g.setTimeout = (fn, delay) => globalThis.__nativeSetTimeout(fn, delay || 0);
     if (!g.__nativeSetTimeout) g.__nativeSetTimeout = g.setTimeout.bind(g);

@@ -1,8 +1,17 @@
 # R8 keep 规则：纯改名混淆（-dontshrink -dontoptimize）
+# ⚠️ 两行必须真实存在（2026-12-11 真机 VerifyError 根因）：仅写注释未写规则行，
+# R8 默认优化开启把 LuoxueSpiderBase（混淆名 b.b）final 化 → jar 内 LxSource
+# extends final 类 → VerifyError → 音乐源全操作（category/search/
+# playerContent）FAIL → 曲库空 + 播放取流全败（真机 1.0.36 实证）。
+-dontshrink
+-dontoptimize
 # 入口类：壳 JarLoader 按 "com.github.catvod.spider." + csp_ 后缀反射加载，类名与 public 方法不可改
 # Luoxueyinyue* 通配覆盖聚合源 + 六平台独立源（聚合+五平台洛雪取流+汽水官方）
 -keep public class com.github.catvod.spider.Luoxueyinyue* { public *; }
 -keep public class com.github.catvod.spider.LxSource { public *; }
+# 抽象基类链（music 子包：LxSource/聚合源超类）——成员被子类继承调用，
+# 防改名后跨类引用断链；MusicSpiderBase extends 壳侧 crawler.Spider
+-keep public class com.github.catvod.spider.music.** { public *; }
 # 芸映（csp_NeteaseMv，网易云 MV 站点源）入口：类名被 R8 改名后壳反射加载 ClassNotFoundException → 全源空
 -keep public class com.github.catvod.spider.NeteaseMv { public *; }
 # 秋映（csp_QqMv，QQ MV 站点源）入口：同上，漏 keep 会被 R8 shrink 裁掉（壳加载 ClassNotFoundException）

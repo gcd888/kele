@@ -89,7 +89,8 @@ if (-not (Test-Path $dexPath)) { throw "classes.dex not generated" }
 
 # 5. zip (MANIFEST.MF + classes.dex, forward-slash entries)
 Add-Type -AssemblyName System.IO.Compression
-$outRepoDir = Join-Path (Join-Path $root "..\..\guoju-api\果果音乐") "lib"
+# guoju-api 已重构为 kele/src/guoju-api/{java,js} 双 flavor（2026-11-12），产物落 java flavor
+$outRepoDir = Join-Path (Join-Path $root "..\..\..\guoju-api\java\果果音乐") "lib"
 if (-not (Test-Path $outRepoDir)) { New-Item -ItemType Directory -Path $outRepoDir -Force | Out-Null }
 $jarPath = Join-Path $outRepoDir "luoxueyinyue-spider.jar"
 if (Test-Path $jarPath) { Remove-Item $jarPath -Force }
@@ -118,7 +119,7 @@ Write-Host "BUILD OK: $jarPath ($size bytes)"
 Write-Host "MD5: $md5"
 
 # 7. 自动同步 果果音乐.json 里全部 luoxueyinyue 源的 jar ref md5（原为手动更新，曾导致壳端 md5 校验不匹配回退旧 jar）
-$jsonPath = Join-Path $root "..\..\guoju-api\果果音乐\果果音乐.json"
+$jsonPath = Join-Path $root "..\..\..\guoju-api\java\果果音乐\果果音乐.json"
 if (Test-Path $jsonPath) {
     $jsonRaw = [System.IO.File]::ReadAllText((Resolve-Path $jsonPath).ToString())
     $pattern = '(\./lib/luoxueyinyue-spider\.jar;md5;)[0-9a-f]{32}'
