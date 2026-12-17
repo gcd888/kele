@@ -1640,8 +1640,19 @@ function decryptBytes(data, start, key, prepared) {
         // counter = BE(iv)+n & 2^128-1 一致；设备 QuickJS 纯 JS 解密 1MB 窗
         // ~44s → 宿主 ~50ms，批 R44 根因⑥）。宿主按序返回各作业全量解密
         // （skip 填充态），JS 按 layout 裁剪回写。
-        const outB64 = _cencDecrypt(bytesToB64(key), JSON.stringify(jobs));
+        const t0 = Date.now();
+        const jobsJson = JSON.stringify(jobs);
+        const outB64 = _cencDecrypt(bytesToB64(key), jobsJson);
         const outs = b64ToBytes(String(outB64));
+        let expectLen = 0;
+        for (const ly of layout) expectLen += ly.len;
+        if (outs.length !== expectLen) {
+            // 宿主往返异常（大 JSON 跨 isolate 截断候选）→ 诊断日志 + 纯 JS 兜底
+            log('cenc host LEN MISMATCH outs=' + outs.length + ' expect=' + expectLen
+                + ' jobs=' + jobs.length + ' jobsJson=' + jobsJson.length + ' outB64=' + outB64.length);
+            return decryptJobsPureJS(key, jobs, layout, result);
+        }
+        log('cenc host ok jobs=' + jobs.length + ' len=' + expectLen + ' cost=' + (Date.now() - t0) + 'ms');
         let off = 0;
         for (const ly of layout) {
             result.set(outs.subarray(off + ly.skip, off + ly.len), ly.at);
@@ -1649,7 +1660,11 @@ function decryptBytes(data, start, key, prepared) {
         }
         return result;
     }
-    // 旧宿主降级：逐样本纯 JS AES-CTR（xhs_sign.aesCtrDecrypt 同口径）
+    return decryptJobsPureJS(key, jobs, layout, result);
+}
+
+/** 纯 JS 逐作业 AES-CTR 降级（旧宿主/宿主异常兜底；xhs_sign.aesCtrDecrypt 同口径） */
+function decryptJobsPureJS(key, jobs, layout, result) {
     for (let i = 0; i < jobs.length; i++) {
         const ly = layout[i];
         const input = b64ToBytes(jobs[i].d);
