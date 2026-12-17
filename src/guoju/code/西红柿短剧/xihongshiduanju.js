@@ -1365,7 +1365,7 @@ async function range(url, start, end) {
             'Range': 'bytes=' + start + '-' + end,
         },
         buffer: 2,
-        timeout: 30000,
+        timeout: 15000,
     });
     const content = res && res.content;
     if (!content || !content.length) throw new Error('range empty');
