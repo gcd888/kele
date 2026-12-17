@@ -1747,23 +1747,46 @@ async function proxyPlay(params) {
     }
     let rangeHeader = params['__range'];
     if (!rangeHeader) rangeHeader = params['range'];
-    if (!rangeHeader) rangeHeader = 'bytes=0-';
-    const m = /bytes=(\d+)-(\d*)/.exec(String(rangeHeader));
-    if (!m) {
-        log('proxy bad range=' + rangeHeader);
-        return null;
-    }
-    const start = parseInt(m[1], 10);
+    const m = rangeHeader ? /bytes=(\d+)-/.exec(String(rangeHeader)) : null;
+
     const si = await stream(vid);
-    const r = await range(si.url, start, start + SEG_SIZE - 1);
-    let total = r.total;
-    if (total <= 0) total = start + r.bytes.length;
-    const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
+    // 首段 + 解密索引准备（全量/分路两态共用；prepareFor 按 vid 缓存）
+    const r0 = await range(si.url, 0, SEG_SIZE - 1);
+    let total = r0.total;
+    if (total <= 0) total = r0.bytes.length;
+    const prepared = si.key ? await prepareFor(vid, si, total, r0.bytes)
         : { header: new Uint8Array(0), samples: [] };
+
+    if (!m) {
+        // 全量请求（无 Range 头——ExoPlayer 起播首请求固定形态）：200 + 全文件。
+        // 原实现把无 Range 请求也当 bytes=0- 截断为 206+首段 1MB——播放器按
+        // content-length 读满即 EOF，永远到不了 READY，壳端 15s 起播看门狗切源
+        //（2026-12-17 真机实锤）。逐段取流解密拼接 = 各 206 窗口顺序拼接。
+        const parts = [];
+        const d0 = decryptBytes(r0.bytes, 0, si.key, prepared);
+        if (!d0.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
+        parts.push(d0);
+        let done = d0.length;
+        for (let start = SEG_SIZE; start < total; start += SEG_SIZE) {
+            const r = await range(si.url, start, start + SEG_SIZE - 1);
+            const dec = decryptBytes(r.bytes, start, si.key, prepared);
+            if (!dec.length) break;
+            parts.push(dec);
+            done += dec.length;
+        }
+        const full = new Uint8Array(done);
+        let at = 0;
+        for (const p of parts) { full.set(p, at); at += p.length; }
+        log('proxy full vid=' + vid + ' bytes=' + full.length + ' total=' + total);
+        return [200, 'video/mp4', bytesToB64(full), { 'Accept-Ranges': 'bytes' }, 1];
+    }
+
+    const start = parseInt(m[1], 10);
+    const r = await range(si.url, start, start + SEG_SIZE - 1);
+    log('proxy vid=' + vid + ' start=' + start + ' got=' + r.bytes.length + ' total=' + total);
     const decrypted = decryptBytes(r.bytes, start, si.key, prepared);
     if (!decrypted.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
     const realEnd = start + decrypted.length - 1;
-    log('proxy vid=' + vid + ' start=' + start + ' got=' + r.bytes.length + ' total=' + total);
     return [206, 'video/mp4', bytesToB64(decrypted), { 'Content-Range': 'bytes ' + start + '-' + realEnd + '/' + total, 'Accept-Ranges': 'bytes' }, 1];
 }
 
