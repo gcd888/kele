@@ -2044,9 +2044,15 @@ export default {
         }
     },
 
-    play(flag, id, vipFlags) {
+    async play(flag, id, vipFlags) {
         const t0 = Date.now();
         try {
+            // 取流+预热（批 R44，对齐青果 async play 形态）：play 即 await stream()
+            // （缓存命中复用 / MISS 全新取流+prepare 预热 ~13-20s < 45s 源超时），
+            // 播放器连上代理时首窗命中 winCache（fetch ~1ms + 宿主解密 ~3s）。
+            // 原懒设计（同步拼 proxy:// 不取流）下取流/预热落在 proxy 首窗链路里
+            // （+12-16s 叠加）必超 8s 读超时（真机实证首窗 18.8-23.4s Source error）。
+            await stream(String(id));
             log('play id=' + id + ' cost=' + (Date.now() - t0) + 'ms');
             return JSON.stringify({
                 parse: 0,
