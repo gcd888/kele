@@ -1339,8 +1339,24 @@ async function stream(vid) {
     log('stream shape=' + usedShape);
     const si = pickStream(resp);
     streamCachePut(vid, si);
-    // 预取窗 0（后台 fire-and-forget）：播放器连上代理时首字节即就绪
-    try { winPrefetch(vid, si, 0); } catch (ignore) {}
+    // prepare 预热 + 首窗就绪（批 R44 看门狗收口）：prepare 的 MP4 索引解析在
+    // 手机 QuickJS 上 ~20s（青果真机实证 prepared cost=22987ms，仅首次执行、
+    // 后续窗缓存命中 1ms）——若等播放器首请求才解析，8s 读超时/15s 起播看门狗
+    // 必超时回退。提前到 stream 阶段 await（play 总耗时 < 45s 源超时）；预热后
+    // 窗 0 已取字节放回缓存，播放器连上时首字节只剩宿主解密 ~1.3s。
+    try {
+        if (si.key) {
+            const t0 = Date.now();
+            winPrefetch(vid, si, 0);
+            const w0 = await (winCacheTake(vid, 0) || range(si.url, 0, SEG_SIZE - 1));
+            await prepareFor(vid, si, 0, w0.bytes);
+            winCache[vid].set(0, Promise.resolve(w0));
+            log('stream warmup prepared cost=' + (Date.now() - t0) + 'ms');
+        }
+    } catch (e) {
+        log('stream warmup FAIL ' + e);
+        try { winPrefetch(vid, si, 0); } catch (ignore) {}
+    }
     log('stream done vid=' + vid + ' quality=' + si.quality + ' key=' + (si.key ? 'spade' : 'none'));
     return si;
 }
