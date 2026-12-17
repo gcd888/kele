@@ -109,7 +109,14 @@ async function device() {
             return dev;
         })();
     }
-    devCache = await devPending;
+    try {
+        devCache = await devPending;
+    } catch (e) {
+        // 注册失败后清 devPending 允许下次重试（原实现失败即永久卡死在
+        // 已 rejected 的 devPending 上，进程内再也无法注册）
+        devPending = null;
+        throw e;
+    }
     devPending = null;
     return devCache;
 }
@@ -222,9 +229,18 @@ async function registerDevice() {
         const resp = (regRes && regRes.content) || '';
         if (resp.length < 300) log('registerDevice resp body: ' + resp.slice(0, 300));
         const j = safeParse(resp);
+        // 注册响应校验（青果 registerDevice 同口径）：降级注册响应缺 device_id/
+        // install_id 时若静默落 '0'，后续所有签名请求带 device_id=0 恒被播放
+        // 接口软拒（200+0/损坏 JSON）。显式抛错交由 device() 重建可重试注册。
+        const deviceId = String(j.device_id == null ? '' : j.device_id);
+        const installId = String(j.install_id == null ? '' : j.install_id);
+        if (!/^[1-9]\d*$/.test(deviceId) || !/^[1-9]\d*$/.test(installId)) {
+            throw new Error('注册被拒 device_id=' + deviceId + ' install_id=' + installId
+                + ' resp=' + resp.slice(0, 120));
+        }
         const dev = {
-            device_id: String(j.device_id || 0),
-            install_id: String(j.install_id || 0),
+            device_id: deviceId,
+            install_id: installId,
             cdid: cdid,
             openudid: openudidHex,
         };
@@ -1267,6 +1283,7 @@ async function stream(vid) {
     const shapes = ['current-v5', 'preload-v5', 'v1-argus'];
     let resp = null;
     let usedShape = null;
+    let rotated = false;
     for (const shape of shapes) {
         for (let attempt = 1; attempt <= 2 && resp == null; attempt++) {
             if (attempt > 1) sleepBusy(700);
@@ -1278,12 +1295,21 @@ async function stream(vid) {
             } catch (e) {
                 log(shape + ' attempt#' + attempt + ' FAIL: ' + (e && e.message || e));
             }
+            if (resp == null && !rotated) {
+                // 空响应软拒（主形态对空响应返回 null 不抛异常，catch 捕不到）：
+                // 设备被播放接口拉黑特征 → 重注册匿名设备自愈（tsukiyo PR#30；
+                // 与青果同判别面——SIGPROBE 2026-12-17 真机实证设备陈旧为 200+0
+                // 唯一变量）。原实现仅在 v1-argus 两连败后轮换且轮换后无重试，
+                // 轮换发生在最后一次尝试之后等于无效。
+                rotated = true;
+                log(shape + ' attempt#' + attempt + ' 空响应（设备软拒特征）→ 重注册设备');
+                await rotateDevice();
+            }
         }
         if (resp != null) {
             usedShape = shape;
             break;
         }
-        if (shape === 'v1-argus') await rotateDevice();
     }
     if (resp == null) {
         throw new Error('播放接口全部形态失败（current-v5/preload-v5/v1-argus 已轮换）');

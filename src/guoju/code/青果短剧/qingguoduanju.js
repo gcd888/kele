@@ -742,7 +742,16 @@ async function stream(vidRaw) {
             tabEntry = await videoTabModel(vid, await appDevice(false), playerCdid);
         } catch (t) {
             log('video_tab attempt#' + attempt + ' FAIL : ' + t);
-            if (attempt === 2) await rotatePlayerDevice();
+        }
+        if (tabEntry == null && attempt < 3) {
+            // 空响应/无效模型 = 200+0 静默软拒（videoTabModel 对空响应返回 null
+            // 而非抛异常，catch 捕不到——原实现只在异常路径轮换设备，软拒路径
+            // 三次重试全部复用同一持久化旧设备，必然全空后落入已废弃的 v1 兜底）。
+            // 设备被播放模型接口拉黑特征 → 重注册匿名设备再试（tsukiyo PR#30）。
+            // SIGPROBE 2026-12-17 真机实证：同一手机/引擎/同一混淆 JS，local 持久化
+            // 旧设备 video_tab 恒 200+0，新注册设备 200+23KB 通过——设备陈旧是唯一变量。
+            log('video_tab attempt#' + attempt + ' 空响应（设备软拒特征）→ 重注册设备');
+            await rotatePlayerDevice();
         }
     }
     if (tabEntry != null) {
