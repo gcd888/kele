@@ -1161,8 +1161,10 @@ function prepare(data, key) {
     return { header: header.slice(0, moovEnd), samples: samples };
 }
 
-/** 分段解密（Java decrypt 1:1：header 拼回 + 逐样本 CTR，counter 128 位回绕）。 */
-function decryptBytes(data, start, key, prepared) {
+/** 分段解密（Java decrypt 1:1：header 拼回 + 逐样本 CTR，counter 128 位回绕）。
+ * async：宿主 _cencDecrypt 经 IsolateFunction 跨 isolate 恒返回 Promise（新壳
+ * 异步宿主语义），调用点（proxyWin/proxyPlay 全量）均已 await。 */
+async function decryptBytes(data, start, key, prepared) {
     const result = data.slice();
     const end = start + data.length;
     if (start < prepared.header.length) {
@@ -1207,7 +1209,7 @@ function decryptBytes(data, start, key, prepared) {
         // （skip 填充态），JS 按 layout 裁剪回写。
         const t0 = Date.now();
         const jobsJson = JSON.stringify(jobs);
-        const outB64 = _cencDecrypt(bytesToB64(key), jobsJson);
+        const outB64 = await _cencDecrypt(bytesToB64(key), jobsJson);
         const outs = b64ToBytes(String(outB64));
         let expectLen = 0;
         for (const ly of layout) expectLen += ly.len;
@@ -1820,14 +1822,14 @@ async function proxyPlay(params) {
             : { header: new Uint8Array(0), samples: [] };
         log('proxyFull prepared cost=' + (qg.hooks.now() - t0) + 'ms');
         const parts = [];
-        const d0 = decryptBytes(r0.bytes, 0, si.key, prepared);
+        const d0 = await decryptBytes(r0.bytes, 0, si.key, prepared);
         if (!d0.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
         parts.push(d0);
         let done = d0.length;
         for (let start = SEG_SIZE; start < total; start += SEG_SIZE) {
             const w0 = qg.hooks.now();
             const r = await range(si.url, start, start + SEG_SIZE - 1);
-            const dec = decryptBytes(r.bytes, start, si.key, prepared);
+            const dec = await decryptBytes(r.bytes, start, si.key, prepared);
             parts.push(dec);
             done += dec.length;
             log('proxyFull w@' + start + ' got=' + r.bytes.length + ' dec=' + dec.length + ' cost=' + (qg.hooks.now() - w0) + 'ms');
@@ -1857,7 +1859,7 @@ async function proxyPlay(params) {
     const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
         : { header: new Uint8Array(0), samples: [] };
     log('proxyWin prepared cost=' + (qg.hooks.now() - t0) + 'ms');
-    const decrypted = decryptBytes(r.bytes, start, si.key, prepared);
+    const decrypted = await decryptBytes(r.bytes, start, si.key, prepared);
     log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (qg.hooks.now() - t0) + 'ms');
     try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) {}
     if (!decrypted.length) {
