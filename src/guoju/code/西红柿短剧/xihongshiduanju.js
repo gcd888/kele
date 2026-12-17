@@ -445,7 +445,11 @@ async function detailAll(seriesId) {
 
 const SEG_SIZE = 1048576;
 const HEADER_HINT = 8388608;
-const STREAM_TTL = 30 * 60 * 1000;
+// 取流缓存 TTL 3min：签名流地址时效短（数分钟级），过期 si 命中会触发
+// proxy 链路自愈重取流（+10-20s）叠加到播放器首窗 → 超 8s 读超时 Source error
+//（2026-12-17 真机实证 17.7s）。3min 内命中即新鲜复用，过期走 play 内
+// await stream()+预热（<45s 源超时，与全新 vid 成功路径同构）。
+const STREAM_TTL = 3 * 60 * 1000;
 
 const streamCache = {};   // vid → {si, at}
 const streamCacheOrder = [];
