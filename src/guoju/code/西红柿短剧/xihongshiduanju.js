@@ -450,6 +450,28 @@ const STREAM_TTL = 30 * 60 * 1000;
 const streamCache = {};   // vid → {si, at}
 const streamCacheOrder = [];
 
+/** 分段预取缓存（vid → start → range Promise）：播放器消费窗 N 时后台预取
+ * N+1，取流与解密/传输重叠；play() 预取窗 0 使播放器连上即有首字节
+ *（ExoPlayer DefaultHttpDataSource 默认读超时 8s——逐窗现取首窗 ~3-6s 会
+ * 撞线导致播放器整载重试，2026-12-17 真机实测）。 */
+const winCache = {};
+
+function winPrefetch(vid, si, start) {
+    let m = winCache[vid];
+    if (!m) m = winCache[vid] = new Map();
+    if (m.has(start)) return;
+    if (m.size > 6) m.delete(m.keys().next().value);
+    m.set(start, range(si.url, start, start + SEG_SIZE - 1));
+}
+
+function winCacheTake(vid, start) {
+    const m = winCache[vid];
+    if (!m || !m.has(start)) return null;
+    const p = m.get(start);
+    m.delete(start);
+    return p;
+}
+
 function streamCacheGet(vid) {
     const e = streamCache[vid];
     if (e && Date.now() - e.at < STREAM_TTL) return e.si;
@@ -1317,6 +1339,8 @@ async function stream(vid) {
     log('stream shape=' + usedShape);
     const si = pickStream(resp);
     streamCachePut(vid, si);
+    // 预取窗 0（后台 fire-and-forget）：播放器连上代理时首字节即就绪
+    try { winPrefetch(vid, si, 0); } catch (ignore) {}
     log('stream done vid=' + vid + ' quality=' + si.quality + ' key=' + (si.key ? 'spade' : 'none'));
     return si;
 }
@@ -1778,18 +1802,17 @@ async function proxyPlay(params) {
     const m = rangeHeader ? /bytes=(\d+)-/.exec(String(rangeHeader)) : null;
 
     const si = await stream(vid);
-    // 首段 + 解密索引准备（全量/分路两态共用；prepareFor 按 vid 缓存）
-    const r0 = await range(si.url, 0, SEG_SIZE - 1);
-    let total = r0.total;
-    if (total <= 0) total = r0.bytes.length;
-    const prepared = si.key ? await prepareFor(vid, si, total, r0.bytes)
-        : { header: new Uint8Array(0), samples: [] };
 
     if (!m) {
-        // 全量请求（无 Range 头——ExoPlayer 起播首请求固定形态）：200 + 全文件。
-        // 原实现把无 Range 请求也当 bytes=0- 截断为 206+首段 1MB——播放器按
-        // content-length 读满即 EOF，永远到不了 READY，壳端 15s 起播看门狗切源
-        //（2026-12-17 真机实锤）。逐段取流解密拼接 = 各 206 窗口顺序拼接。
+        // 全量请求（无 Range——当前壳 _streamFullPlay 已注入 __range，此分支
+        // 仅直连调试触达）：逐窗取流解密拼接 200 全量。注意：真机 QuickJS 内
+        // 拼全量（多段取流+解密+base64）超 45s 引擎预算必被 interrupt 打断
+        //（2026-12-17 真机实测）——主链路勿走此分支。
+        const r0 = await range(si.url, 0, SEG_SIZE - 1);
+        let total = r0.total;
+        if (total <= 0) total = r0.bytes.length;
+        const prepared = si.key ? await prepareFor(vid, si, total, r0.bytes)
+            : { header: new Uint8Array(0), samples: [] };
         const parts = [];
         const d0 = decryptBytes(r0.bytes, 0, si.key, prepared);
         if (!d0.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
@@ -1810,9 +1833,20 @@ async function proxyPlay(params) {
     }
 
     const start = parseInt(m[1], 10);
-    const r = await range(si.url, start, start + SEG_SIZE - 1);
-    log('proxy vid=' + vid + ' start=' + start + ' got=' + r.bytes.length + ' total=' + total);
+    const t0 = Date.now();
+    log('proxyWin enter vid=' + vid + ' start=' + start);
+    // 预取缓存优先（play() 预取窗 0 / 上一窗服务时预取本窗）；未命中现取并预取下一窗
+    const pending = winCacheTake(vid, start);
+    const r = pending ? await pending : await range(si.url, start, start + SEG_SIZE - 1);
+    let total = r.total;
+    if (total <= 0) total = start + r.bytes.length;
+    log('proxyWin fetch got=' + r.bytes.length + ' total=' + total + ' cost=' + (Date.now() - t0) + 'ms');
+    const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
+        : { header: new Uint8Array(0), samples: [] };
+    log('proxyWin prepared cost=' + (Date.now() - t0) + 'ms');
     const decrypted = decryptBytes(r.bytes, start, si.key, prepared);
+    log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (Date.now() - t0) + 'ms');
+    try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) {}
     if (!decrypted.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
     const realEnd = start + decrypted.length - 1;
     return [206, 'video/mp4', bytesToB64(decrypted), { 'Content-Range': 'bytes ' + start + '-' + realEnd + '/' + total, 'Accept-Ranges': 'bytes' }, 1];

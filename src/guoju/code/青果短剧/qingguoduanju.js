@@ -680,6 +680,28 @@ const STREAM_TTL = 30 * 60 * 1000;
 const streamCache = {};
 const streamCacheOrder = [];
 
+/** 分段预取缓存（vid → start → range Promise）：播放器消费窗 N 时后台预取
+ * N+1，取流与解密/传输重叠；play() 预取窗 0 使播放器连上即有首字节
+ *（ExoPlayer DefaultHttpDataSource 默认读超时 8s——逐窗现取首窗 ~3-6s 会
+ * 撞线导致播放器整载重试，2026-12-17 真机实测）。 */
+const winCache = {};
+
+function winPrefetch(vid, si, start) {
+    let m = winCache[vid];
+    if (!m) m = winCache[vid] = new Map();
+    if (m.has(start)) return;
+    if (m.size > 6) m.delete(m.keys().next().value);
+    m.set(start, range(si.url, start, start + SEG_SIZE - 1));
+}
+
+function winCacheTake(vid, start) {
+    const m = winCache[vid];
+    if (!m || !m.has(start)) return null;
+    const p = m.get(start);
+    m.delete(start);
+    return p;
+}
+
 function streamCacheGet(vid) {
     const e = streamCache[vid];
     if (e && Date.now() - e.at < STREAM_TTL) return e.si;
@@ -894,6 +916,8 @@ async function stream(vidRaw) {
 
     const si = { url: url, key: streamKey, quality: quality };
     streamCachePut(vid, si);
+    // 预取窗 0（后台 fire-and-forget）：播放器连上代理时首字节即就绪
+    try { winPrefetch(vid, si, 0); } catch (ignore) {}
     return si;
 }
 
@@ -1793,7 +1817,9 @@ async function proxyPlay(params) {
     // 1-6s，工作量堆叠会撞满预算被 interrupt 打断）
     const t0 = qg.hooks.now();
     log('proxyWin enter vid=' + vid + ' start=' + start);
-    const r = await range(si.url, start, start + SEG_SIZE - 1);
+    // 预取缓存优先（play() 预取窗 0 / 上一窗服务时预取本窗）；未命中现取并预取下一窗
+    const pending = winCacheTake(vid, start);
+    const r = pending ? await pending : await range(si.url, start, start + SEG_SIZE - 1);
     let total = r.total;
     if (total <= 0) total = start + r.bytes.length;
     log('proxyWin fetch got=' + r.bytes.length + ' total=' + total + ' cost=' + (qg.hooks.now() - t0) + 'ms');
@@ -1802,6 +1828,7 @@ async function proxyPlay(params) {
     log('proxyWin prepared cost=' + (qg.hooks.now() - t0) + 'ms');
     const decrypted = decryptBytes(r.bytes, start, si.key, prepared);
     log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (qg.hooks.now() - t0) + 'ms');
+    try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) {}
     if (!decrypted.length) {
         return [404, 'text/plain', '', { 'Content-Length': '0' }];
     }
