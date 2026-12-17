@@ -1878,6 +1878,14 @@ async function proxyPlay(params) {
     log('proxyWin fetch got=' + r.bytes.length + ' total=' + total + ' cost=' + (Date.now() - t0) + 'ms');
     const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
         : { header: new Uint8Array(0), samples: [] };
+    // 首窗截半快出（批 R44 看门狗余量；置于 prepareFor 之后保 moov 解析用全窗）：
+    // 预热窗 1MB 解密+marshal 在真机 ~9.6s 超 DefaultHttpDataSource 8s 读超时
+    //（2026-12-17 真机实证 Source error）——首窗回吐 512KB 使解密/传输耗时减半
+    //（~5-6s < 8s）。样本跨界由后续窗完整解密承接（decryptBytes 按窗内样本
+    // 子集收集，窗外样本不丢）。
+    if (start === 0 && r.bytes.length > SEG_SIZE / 2) {
+        r.bytes = r.bytes.subarray(0, SEG_SIZE / 2);
+    }
     log('proxyWin prepared cost=' + (Date.now() - t0) + 'ms');
     const decrypted = await decryptBytes(r.bytes, start, si.key, prepared);
     log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (Date.now() - t0) + 'ms');
