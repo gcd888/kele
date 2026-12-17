@@ -1138,6 +1138,8 @@ function decryptBytes(data, start, key, prepared) {
         if (prepared.samples[mid].end <= start) low = mid + 1;
         else high = mid;
     }
+    const jobs = [];
+    const layout = [];
     for (let i = low; i < prepared.samples.length; i++) {
         const s = prepared.samples[i];
         if (s.start >= end) break;
@@ -1148,11 +1150,37 @@ function decryptBytes(data, start, key, prepared) {
         const skip = relative % 16;
         // counter = BE(iv) + floor(relative/16)，128 位回绕（BigInteger.add.and(2^128-1) 同构）
         const counter = (bytesToBigIntBE(s.iv) + BigInt(Math.floor(relative / 16))) & ((1n << 128n) - 1n);
+        const cb = new Uint8Array(16);
+        let c = counter;
+        for (let j = 15; j >= 0; j--) { cb[j] = Number(c & 0xffn); c >>= 8n; }
         const seg = data.subarray(begin - start, stop - start);
         const input = new Uint8Array(skip + seg.length);
         input.set(seg, skip);
-        const decrypted = aesCtrDecrypt(key, counter, skip, input);
-        result.set(decrypted.subarray(skip), begin - start);
+        jobs.push({ d: bytesToB64(input), c: bytesToB64(cb) });
+        layout.push({ at: begin - start, skip: skip, len: input.length });
+    }
+    if (jobs.length === 0) return result;
+    if (typeof _cencDecrypt === 'function') {
+        // 宿主批量原生 AES-CTR（pointycastle SIC，BE 计数器语义与
+        // counter = BE(iv)+n & 2^128-1 一致；设备 QuickJS 纯 JS 解密 1MB 窗
+        // ~44s → 宿主 ~50ms，批 R44 根因⑥）。宿主按序返回各作业全量解密
+        // （skip 填充态），JS 按 layout 裁剪回写。
+        const outB64 = _cencDecrypt(bytesToB64(key), JSON.stringify(jobs));
+        const outs = b64ToBytes(String(outB64));
+        let off = 0;
+        for (const ly of layout) {
+            result.set(outs.subarray(off + ly.skip, off + ly.len), ly.at);
+            off += ly.len;
+        }
+        return result;
+    }
+    // 旧宿主降级：逐样本纯 JS AES-CTR（xhs_sign.aesCtrDecrypt 同口径）
+    for (let i = 0; i < jobs.length; i++) {
+        const ly = layout[i];
+        const input = b64ToBytes(jobs[i].d);
+        const counter = bytesToBigIntBE(b64ToBytes(jobs[i].c));
+        const decrypted = aesCtrDecrypt(key, counter, ly.skip, input);
+        result.set(decrypted.subarray(ly.skip), ly.at);
     }
     return result;
 }
