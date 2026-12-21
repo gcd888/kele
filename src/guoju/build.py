@@ -86,15 +86,15 @@ SOURCES = [
     {
         "key": "qingguoduanju_qjs", "name": "🍐青果短剧", "src": "青果短剧",
         "main": "qingguoduanju.js",
-        "obf": ["qingguoduanju.js", "qg_sign.js", "qg_account.js"],
-        "plain": ["lib/binutil.js", "lib/crypto-js.js", "lib/pako.js", "lib/sm3.js", "lib/xhs_sign.js"],
+        "obf": ["qingguoduanju.js", "qg_sign.js"],
+        "plain": [],
         "searchable": 1, "quickSearch": 0, "filterable": 1, "playerType": 2, "timeout": 45, "style": "drama",
     },
     {
         "key": "xihongshiduanju_qjs", "name": "🍅西红柿短剧", "src": "西红柿短剧",
         "main": "xihongshiduanju.js",
-        "obf": ["xihongshiduanju.js"],
-        "plain": ["lib/binutil.js", "lib/crypto-js.js", "lib/pako.js", "lib/sm3.js", "lib/xhs_sign.js"],
+        "obf": ["xihongshiduanju.js", "xhs_sign.js"],
+        "plain": [],
         "searchable": 1, "quickSearch": 0, "filterable": 0, "playerType": 2, "timeout": 45, "style": "drama",
     },
     {
@@ -259,7 +259,12 @@ def build(no_obf=False):
     for spec in SOURCES:
         src_dir = os.path.join(CODE_DIR, spec["src"])
         if not os.path.isdir(src_dir):
-            fail("源码目录缺失: " + src_dir)
+            print("[跳过] 源码目录缺失: %s（%s）" % (spec["src"], spec["name"]))
+            continue
+        main_src = os.path.join(src_dir, spec["main"])
+        if not os.path.isfile(main_src):
+            print("[跳过] 入口脚本缺失: %s/%s（%s）" % (spec["src"], spec["main"], spec["name"]))
+            continue
 
         n_obf = 0
         for rel in spec["obf"]:
