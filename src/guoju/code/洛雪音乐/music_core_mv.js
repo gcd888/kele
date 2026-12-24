@@ -24,7 +24,10 @@
  *
  * 与 Java 版的差异（壳协议约束，算法不变）：
  *  - org.json → safeParse（咪咕 contentId 18 位大整数精度保护，禁用裸 JSON.parse）；
- *  - HttpURLConnection → 宿主全局 req()（gzip 由宿主透明处理）；
+ *  - HttpURLConnection → 宿主全局 req()（gzip 由宿主透明处理）；**req 恒返回
+ *    Promise（新壳异步唯一——旧壳 async:false 同步对象语义已废）**，HTTP 层与
+ *    全部数据函数 async/await（2026-12-24 真机修复：同步写法 res.content 取自
+ *    Promise 恒 undefined → 四 MV 源全链 HTTP empty；青果短剧源规格同口径）；
  *  - 静态缓存（KG_MV_CACHE / kgMid）为模块级单例，跨四个壳实例共享（Java static 同语义）；
  *  - 日志：fileLog → console.log，前缀由 createMvCore(tag) 注入（各壳自带 '[xx-js]'）。
  *
@@ -148,33 +151,38 @@ function pad2(n) {
 }
 
 // ============================ HTTP（宿主 req 桥，Java http* 同语义） ============================
+// 2026-12-24 真机修复：新壳 req 恒返回 Promise（旧壳 async:false 同步对象语义已废，
+// 见引擎 spider_runtime kNetJs 注释「新宿主异步唯一」）——本文件原为同步写法，
+// res.content 取自 Promise 对象恒 undefined → 四 MV 源全部 HTTP empty（真机 logcat
+// 实锤：桥侧 POST music.163.com len=14985 st=200 成功、JS 侧已抛空）。全链改
+// async/await（青果短剧源规格同口径：「req 恒返回 Promise，全部调用点 await」）。
 
-function httpGet(url, headersMap) {
+async function httpGet(url, headersMap) {
     const h = Object.assign({}, headersMap || {});
     if (!h['User-Agent']) h['User-Agent'] = WEB_UA; // Java http() 默认 UA
-    const res = req(url, { method: 'get', headers: h, timeout: 20000 });
+    const res = await req(url, { method: 'get', headers: h, timeout: 20000 });
     const content = res && res.content || '';
     if (!content) throw new Error('HTTP empty: ' + url); // Java: code>=400 抛异常
     return content;
 }
 
-function httpPost(url, headersMap, body) {
+async function httpPost(url, headersMap, body) {
     const h = Object.assign({}, headersMap || {});
     if (!h['User-Agent']) h['User-Agent'] = WEB_UA;
     if (!h['Content-Type'] && !h['content-type']) h['Content-Type'] = 'application/x-www-form-urlencoded';
-    const res = req(url, { method: 'post', headers: h, body: body == null ? '' : String(body), timeout: 20000 });
+    const res = await req(url, { method: 'post', headers: h, body: body == null ? '' : String(body), timeout: 20000 });
     const content = res && res.content || '';
     if (!content) throw new Error('HTTP empty: ' + url);
     return content;
 }
 
-function getJson(url, headersMap) {
+async function getJson(url, headersMap) {
     // 大整数安全解析（咪咕 contentId 18 位 / 网易长 id）
-    return safeParse(httpGet(url, headersMap));
+    return safeParse(await httpGet(url, headersMap));
 }
 
-function postJson(url, headersMap, body) {
-    return safeParse(httpPost(url, headersMap, body));
+async function postJson(url, headersMap, body) {
+    return safeParse(await httpPost(url, headersMap, body));
 }
 
 /** JSONObject optJSONObject 净效果：存在且非数组才视为对象 */
@@ -346,7 +354,7 @@ function mvHomeContent(filter) {
 }
 
 /** MusicCore.mvCategoryContent：mv_rcmd(推荐，单页) / mv_top(排行榜，offset 翻页) / mv_first(最新，单页 60) / mv_all(全部，tags 筛选 + offset 翻页) */
-function mvCategoryContent(log, tid, pg, extend) {
+async function mvCategoryContent(log, tid, pg, extend) {
     const page = pageSafe(pg);
     const ext = extend || {};
     const area = ext.area == null ? '' : String(ext.area).trim();
@@ -354,19 +362,19 @@ function mvCategoryContent(log, tid, pg, extend) {
     const order = ext.order == null ? '' : String(ext.order).trim();
     try {
         if (tid === 'mv_rcmd') {
-            const resp = getJson('https://music.163.com/api/personalized/mv', neHeaders());
+            const resp = await getJson('https://music.163.com/api/personalized/mv', neHeaders());
             const arr = optArr(resp, 'result');
             return arr == null ? pageDataEmpty(page) : mvPage(arr, page, false, mvItem);
         }
         if (tid === 'mv_top') {
             const limit = 30;
-            const resp = getJson('https://music.163.com/api/mv/toplist?area=' + enc(area)
+            const resp = await getJson('https://music.163.com/api/mv/toplist?area=' + enc(area)
                 + '&limit=' + limit + '&offset=' + (page - 1) * limit + '&total=true', neHeaders());
             const arr = optArr(resp, 'data');
             return arr == null ? pageDataEmpty(page) : mvPage(arr, page, arr.length >= limit, mvItem);
         }
         if (tid === 'mv_first') {
-            const resp = getJson('https://music.163.com/api/mv/first?area=' + enc(area)
+            const resp = await getJson('https://music.163.com/api/mv/first?area=' + enc(area)
                 + '&limit=60&total=true', neHeaders());
             const arr = optArr(resp, 'data');
             return arr == null ? pageDataEmpty(page) : mvPage(arr, page, false, mvItem);
@@ -378,7 +386,7 @@ function mvCategoryContent(log, tid, pg, extend) {
                 '类型': type === '' ? '全部' : type,
                 '排序': order === '' ? '上升最快' : order,
             });
-            const resp = getJson('https://music.163.com/api/mv/all?tags=' + enc(tags)
+            const resp = await getJson('https://music.163.com/api/mv/all?tags=' + enc(tags)
                 + '&limit=' + limit + '&offset=' + (page - 1) * limit + '&total=true', neHeaders());
             const arr = optArr(resp, 'data');
             return arr == null ? pageDataEmpty(page)
@@ -392,7 +400,7 @@ function mvCategoryContent(log, tid, pg, extend) {
 }
 
 /** MusicCore.mvSearchContent：weapi search/get type=1004（linux/forward 与老公网搜索均拒 1004） */
-function mvSearchContent(log, kw, pg) {
+async function mvSearchContent(log, kw, pg) {
     const keyword = kw == null ? '' : String(kw).trim();
     const page = pageSafe(pg);
     if (!keyword || keyword.length > 60) return pageDataEmpty(page);
@@ -404,7 +412,7 @@ function mvSearchContent(log, kw, pg) {
             offset: (page - 1) * 30,
             csrf_token: '',
         }));
-        const resp = postJson('https://music.163.com/weapi/search/get', neHeaders(),
+        const resp = await postJson('https://music.163.com/weapi/search/get', neHeaders(),
             'params=' + enc(encArr[0]) + '&encSecKey=' + enc(encArr[1]));
         const result = optObj(resp, 'result');
         const arr = result == null ? null : optArr(result, 'mvs');
@@ -420,13 +428,13 @@ function mvSearchContent(log, kw, pg) {
 }
 
 /** MusicCore.mvDetailContent：mv/detail 补全（壳音乐链路按 2 段 uid 直播，此处兜底） */
-function mvDetailContent(log, ids) {
+async function mvDetailContent(log, ids) {
     const first = Array.isArray(ids) ? ids[0] : ids;
     if (first == null || first === '') return '';
     const parts = splitUid(first);
     if (parts == null || parts[0] !== 'mv') return '';
     try {
-        const resp = getJson('https://music.163.com/api/mv/detail?id=' + enc(parts[1]), neHeaders());
+        const resp = await getJson('https://music.163.com/api/mv/detail?id=' + enc(parts[1]), neHeaders());
         const data = optObj(resp, 'data');
         if (data == null) return '';
         const v = mvItem(data);
@@ -443,10 +451,10 @@ function mvDetailContent(log, ids) {
  * 坑：请求档位不存在时响应 url 为 JSON null，org.json optString 会得到字面量 "null"，
  * 必须判掉防下发坏地址（JS 侧 JSON null → optS 回 ''，字面量 "null" 仍显式判）。
  */
-function neMvUrl(mvid) {
+async function neMvUrl(mvid) {
     for (const r of [1080, 720, 480]) {
         const encArr = weapi(JSON.stringify({ id: mvid, r: r, csrf_token: '' }));
-        const resp = postJson('https://music.163.com/weapi/song/enhance/play/mv/url', neHeaders(),
+        const resp = await postJson('https://music.163.com/weapi/song/enhance/play/mv/url', neHeaders(),
             'params=' + enc(encArr[0]) + '&encSecKey=' + enc(encArr[1]));
         const data = optObj(resp, 'data');
         const url = data == null ? '' : optS(data, 'url');
@@ -461,7 +469,7 @@ function qqJsonHeaders() {
     return headers('Referer', QQ_REFERER, 'Content-Type', 'application/json');
 }
 
-function qqFcgPost(payload) {
+async function qqFcgPost(payload) {
     return postJson('https://u.y.qq.com/cgi-bin/musicu.fcg', qqJsonHeaders(), JSON.stringify(payload));
 }
 
@@ -510,7 +518,7 @@ function qqMvItem(m) {
 }
 
 /** MusicCore.qqMvHomeContent：MV 库单分类 + 地区/版本筛选（GetAllocTag 动态拉取，失败落内置默认） */
-function qqMvHomeContent(log, filter) {
+async function qqMvHomeContent(log, filter) {
     try {
         const result = {};
         const classes = [{ type_id: 'mvq_all', type_name: 'MV库' }];
@@ -522,7 +530,7 @@ function qqMvHomeContent(log, filter) {
                     comm: { ct: 24 },
                     mv_tag: { module: 'MvService.MvInfoProServer', method: 'GetAllocTag', param: {} },
                 };
-                const tagResp = qqFcgPost(payload);
+                const tagResp = await qqFcgPost(payload);
                 const tag = optObj(tagResp, 'mv_tag');
                 const data = tag == null ? null : optObj(tag, 'data');
                 const areaArr = data == null ? null : optArr(data, 'area');
@@ -563,7 +571,7 @@ function qqMvHomeContent(log, filter) {
 
 /** MusicCore.qqMvCategoryContent：GetAllocMvInfo offset 翻页（area_id=15/version_id=7 即官方「全部」；
  *  order 参数实测无效固定 1；id 不存在时接口 code=0 + 空列表，无需特判） */
-function qqMvCategoryContent(log, tid, pg, extend) {
+async function qqMvCategoryContent(log, tid, pg, extend) {
     const page = pageSafe(pg);
     if (tid !== 'mvq_all') return pageDataEmpty(page);
     const ext = extend || {};
@@ -586,7 +594,7 @@ function qqMvCategoryContent(log, tid, pg, extend) {
                 },
             },
         };
-        const resp = qqFcgPost(payload);
+        const resp = await qqFcgPost(payload);
         const mvList = optObj(resp, 'mv_list');
         const data = mvList == null ? null : optObj(mvList, 'data');
         const arr = data == null ? null : optArr(data, 'list');
@@ -598,13 +606,13 @@ function qqMvCategoryContent(log, tid, pg, extend) {
 }
 
 /** MusicCore.qqMvSearchContent：client_search_cp t=12（data.mv.list，totalnum 判断翻页） */
-function qqMvSearchContent(log, kw, pg) {
+async function qqMvSearchContent(log, kw, pg) {
     const keyword = kw == null ? '' : String(kw).trim();
     const page = pageSafe(pg);
     if (!keyword || keyword.length > 60) return pageDataEmpty(page);
     const limit = 30;
     try {
-        const resp = getJson('https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&cr=1&g_tk=5381'
+        const resp = await getJson('https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&cr=1&g_tk=5381'
             + '&t=12&w=' + enc(keyword) + '&p=' + page + '&n=' + limit,
         withRandomIp(headers('Referer', QQ_REFERER, 'User-Agent', KG_UA)));
         const data = optObj(resp, 'data');
@@ -624,7 +632,7 @@ function qqMvSearchContent(log, kw, pg) {
 }
 
 /** MusicCore.qqMvDetailContent：get_video_info_batch 补全 desc（列表/搜索条目无简介，进详情后补） */
-function qqMvDetailContent(log, ids) {
+async function qqMvDetailContent(log, ids) {
     const first = Array.isArray(ids) ? ids[0] : ids;
     if (first == null || first === '') return '';
     const parts = splitUid(first);
@@ -642,7 +650,7 @@ function qqMvDetailContent(log, ids) {
                 },
             },
         };
-        const resp = qqFcgPost(payload);
+        const resp = await qqFcgPost(payload);
         const mvinfo = optObj(resp, 'mvinfo');
         const data = mvinfo == null ? null : optObj(mvinfo, 'data');
         const info = data == null ? null : data[parts[1]];
@@ -664,7 +672,7 @@ function qqMvDetailContent(log, ids) {
  * 坑：mp4 数组多档（filetype 10/20/30 清晰度递增），code!=0 的档 url 为空数组，取最后一个有效档；
  * freeflow_url 为 [http, https] 两项，取末项 https。
  */
-function qqMvUrl(vid) {
+async function qqMvUrl(vid) {
     const payload = {
         comm: qqComm(),
         req: {
@@ -673,7 +681,7 @@ function qqMvUrl(vid) {
             param: { vids: [vid], request_typet: 10001 },
         },
     };
-    const resp = qqFcgPost(payload);
+    const resp = await qqFcgPost(payload);
     const req1 = optObj(resp, 'req');
     const data = req1 == null ? null : optObj(req1, 'data');
     const perVid = data == null ? null : data[vid];
@@ -735,7 +743,7 @@ function kgMvHomeContent() {
 }
 
 /** MusicCore.kgMvCategoryContent：tid 解码热词 → kgMvSearchContent */
-function kgMvCategoryContent(log, tid, pg, extend) {
+async function kgMvCategoryContent(log, tid, pg, extend) {
     const page = pageSafe(pg);
     for (const c of KG_MV_CATS) {
         if (c[0] === tid) return kgMvSearchContent(log, c[2], pg);
@@ -744,13 +752,13 @@ function kgMvCategoryContent(log, tid, pg, extend) {
 }
 
 /** MusicCore.kgMvSearchContent：mobilecdn v3/search/mv（data.info[]，hash 即 MV 播放 hash） */
-function kgMvSearchContent(log, kw, pg) {
+async function kgMvSearchContent(log, kw, pg) {
     const keyword = kw == null ? '' : String(kw).trim();
     const page = pageSafe(pg);
     if (!keyword || keyword.length > 60) return pageDataEmpty(page);
     const limit = 30;
     try {
-        const resp = getJson('http://mobilecdn.kugou.com/api/v3/search/mv?format=json&keyword=' + enc(keyword)
+        const resp = await getJson('http://mobilecdn.kugou.com/api/v3/search/mv?format=json&keyword=' + enc(keyword)
             + '&page=' + page + '&pagesize=' + limit, kgHeaders());
         const data = optObj(resp, 'data');
         const arr = data == null ? null : optArr(data, 'info');
@@ -820,7 +828,7 @@ function kgMvDetailContent(log, ids) {
  * 实测 key 必须参与签名排序；返回 mkv 容器（H.264+AAC）。
  * 参数列表按 ASCII 序写死（key 排 ismp3 与 mid 之间），kv 供签名、qs 供请求。
  */
-function kgMvUrl(hash) {
+async function kgMvUrl(hash) {
     const mid = kgMid();
     const clienttime = String(Math.floor(Date.now() / 1000));
     const p = [
@@ -847,7 +855,7 @@ function kgMvUrl(hash) {
         qs += enc(e[0]) + '=' + enc(e[1]);
     }
     const signature = md5(KG_SALT + kv + KG_SALT);
-    const resp = getJson('https://gateway.kugou.com/v2/interface/index?' + qs + '&signature=' + signature,
+    const resp = await getJson('https://gateway.kugou.com/v2/interface/index?' + qs + '&signature=' + signature,
         headers('User-Agent', 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi',
             'x-router', 'trackermv.kugou.com',
             'clienttime', clienttime, 'mid', mid, 'dfid', '-',
@@ -898,18 +906,18 @@ function mgMvHomeContent() {
 }
 
 /** MusicCore.mgMvCategoryContent：推荐走 recommend-mv（pageNumber 翻页），热词走 bmw 搜索 */
-function mgMvCategoryContent(log, tid, pg, extend) {
+async function mgMvCategoryContent(log, tid, pg, extend) {
     const page = pageSafe(pg);
     for (const c of MG_MV_CATS) {
         if (c[0] !== tid) continue;
         try {
             if (c[2] === '') {
-                const resp = getJson('https://c.musicapp.migu.cn/MIGUM3.0/v3.0/content/recommend-mv?resourceId='
+                const resp = await getJson('https://c.musicapp.migu.cn/MIGUM3.0/v3.0/content/recommend-mv?resourceId='
                     + MG_MV_SEED + '&pageNumber=' + page + '&resourceType=D', mgMvHeaders());
                 const arr = optArr(resp, 'data');
                 return arr == null ? pageDataEmpty(page) : mvPage(arr, page, arr.length >= 10, mgMvItem);
             }
-            return mgMvSearchContent(log, c[2], pg);
+            return await mgMvSearchContent(log, c[2], pg);
         } catch (e) {
             log('mgMvCategoryContent FAIL tid=' + tid + ' : ' + e);
             return pageDataEmpty(page);
@@ -919,12 +927,12 @@ function mgMvCategoryContent(log, tid, pg, extend) {
 }
 
 /** MusicCore.mgMvSearchContent：bmw/search/video v1.0（data.items[].video，直连可用；独立分页构建，pagecount 按 list.length>=20） */
-function mgMvSearchContent(log, kw, pg) {
+async function mgMvSearchContent(log, kw, pg) {
     const keyword = kw == null ? '' : String(kw).trim();
     const page = pageSafe(pg);
     if (!keyword || keyword.length > 60) return pageDataEmpty(page);
     try {
-        const resp = getJson('https://app.c.nf.migu.cn/bmw/search/video/v1.0?pageNo=' + page
+        const resp = await getJson('https://app.c.nf.migu.cn/bmw/search/video/v1.0?pageNo=' + page
             + '&text=' + enc(keyword) + '&typeOrder=0', mgMvHeaders());
         const data = optObj(resp, 'data');
         const items = data == null ? null : optArr(data, 'items');
@@ -973,13 +981,13 @@ function mgMvItem(m) {
 }
 
 /** MusicCore.mgMvDetailContent：resourceinfo.do resourceType=D 现查（songName/singer/imgs） */
-function mgMvDetailContent(log, ids) {
+async function mgMvDetailContent(log, ids) {
     const first = Array.isArray(ids) ? ids[0] : ids;
     if (first == null || first === '') return '';
     const parts = splitUid(first);
     if (parts == null || parts[0] !== 'mvm') return '';
     try {
-        const resp = getJson('https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceId='
+        const resp = await getJson('https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceId='
             + enc(parts[1]) + '&resourceType=D&needSimple=01', mgMvHeaders());
         const resource = optArr(resp, 'resource');
         const r = resource == null ? null : resource[0];
@@ -1004,9 +1012,9 @@ function mgMvDetailContent(log, ids) {
  * MusicCore.mgMvUrl：咪咕 MV 取流（miguMusic-api-enhanced mv_info 蓝本）：resourceinfo.do resourceType=D →
  * resource[].rateFormats[].url（相对路径）拼 freevod.nf.migu.cn；画质 HQ(050012) 优先，无则逐级兜底。
  */
-function mgMvUrl(contentId) {
+async function mgMvUrl(contentId) {
     try {
-        const resp = getJson('https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceId='
+        const resp = await getJson('https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceId='
             + enc(contentId) + '&resourceType=D&needSimple=01', mgMvHeaders());
         const resource = optArr(resp, 'resource');
         const r = resource == null ? null : resource[0];
@@ -1041,19 +1049,19 @@ function mgMvUrl(contentId) {
  * flag='MV' → flag 原样，否则回落 PLAY_FLAG（'果剧音乐'）。
  * 非 MV 前缀 uid 不会出现在 MV 站源壳（Java 侧音乐流分支不在本移植范围）→ 返回 ''。
  */
-function mvPlay(log, flag, id) {
+async function mvPlay(log, flag, id) {
     const t0 = Date.now();
     const parts = splitUid(id);
     if (parts == null) return '';
     const platform = parts[0];
     const songId = parts[1];
     if (platform !== 'mv' && platform !== 'mvq' && platform !== 'mvk' && platform !== 'mvm') return '';
-    let url;
+    let url = '';
     try {
-        if (platform === 'mvq') url = qqMvUrl(songId);
-        else if (platform === 'mvk') url = kgMvUrl(songId);
-        else if (platform === 'mvm') url = mgMvUrl(songId);
-        else url = neMvUrl(songId);
+        if (platform === 'mvq') url = await qqMvUrl(songId);
+        else if (platform === 'mvk') url = await kgMvUrl(songId);
+        else if (platform === 'mvm') url = await mgMvUrl(songId);
+        else url = await neMvUrl(songId);
     } catch (e) {
         url = '';
     }
