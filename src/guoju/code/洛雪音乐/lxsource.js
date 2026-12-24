@@ -67,6 +67,13 @@
  *           lib/binutil.js。
  */
 
+/* 2026-12-24 Promise 化（果剧新壳 QuickJS 异步宿主）：
+ * 宿主 req 恒返回 Promise（旧壳同步 okhttp 语义不复现）。本资产全链改为
+ * async/await：79 个函数（含 3 个嵌套函数）与 export default 八个方法 async 化，
+ * req 调用 6 处补 await，Promise 桥箭头回调 4 处改 async。原「同步桥设计」段落
+ * 保留作背景说明，实际以 await 为准。 */
+
+
 // 副作用 import：pako（gzip）挂 globalThis；crypto-js 挂 globalThis.CryptoJS
 import './lib/pako.js';
 import './lib/crypto-js.js';
@@ -138,30 +145,30 @@ function firstNonEmpty() {
     return '';
 }
 
-function httpText(url, hv, timeout) {
-    const res = req(url, { method: 'get', headers: hv || {}, timeout: timeout || 15000 });
+async function httpText(url, hv, timeout) {
+    const res = await req(url, { method: 'get', headers: hv || {}, timeout: timeout || 15000 });
     return res.content || '';
 }
 
-function httpPost(url, hv, body, timeout) {
-    const res = req(url, { method: 'post', headers: hv || {}, body: body, timeout: timeout || 15000 });
+async function httpPost(url, hv, body, timeout) {
+    const res = await req(url, { method: 'post', headers: hv || {}, body: body, timeout: timeout || 15000 });
     return res.content || '';
 }
 
-function getJson(url, hv, timeout) {
-    const text = httpText(url, hv, timeout);
+async function getJson(url, hv, timeout) {
+    const text = await httpText(url, hv, timeout);
     if (text === '') throw new Error('http empty ' + url);
     return JSON.parse(text);
 }
 
-function getText(url, hv, timeout) {
-    return httpText(url, hv, timeout);
+async function getText(url, hv, timeout) {
+    return await httpText(url, hv, timeout);
 }
 
-function postJson(url, hv, body, timeout) {
+async function postJson(url, hv, body, timeout) {
     const h = Object.assign({}, hv || {});
     if (!h['Content-Type'] && !h['content-type']) h['Content-Type'] = 'application/json';
-    return JSON.parse(httpPost(url, h, body, timeout));
+    return JSON.parse(await httpPost(url, h, body, timeout));
 }
 
 // ============================ 数据模型（MusicCore.java） ============================
@@ -322,13 +329,13 @@ function neHeaders() {
 }
 
 /** 网易云搜索（linux/forward 通道 + cloudsearch/pc，music-lib 同端点）。 */
-function neSearch(kw) {
+async function neSearch(kw) {
     const payload = JSON.stringify({
         method: 'POST',
         url: 'http://music.163.com/api/cloudsearch/pc',
         params: { s: kw, type: 1, offset: 0, limit: 30 },
     });
-    const resp = postJson('http://music.163.com/api/linux/forward',
+    const resp = await postJson('http://music.163.com/api/linux/forward',
         withRandomIp(headers(['Referer', NE_REFERER,
             'User-Agent', 'Mozilla/5.0 (X11; Linux x86_64; rv:81.0) Gecko/20100101 Firefox/81.0',
             'Content-Type', 'application/x-www-form-urlencoded'])),
@@ -404,17 +411,17 @@ function neParseSongs(songs) {
 }
 
 /** 网易云榜单/歌单歌曲（公开 api/playlist/detail，榜单即特殊歌单）。 */
-function nePlaylistSongs(playlistId) {
-    const resp = getJson('https://music.163.com/api/playlist/detail?id=' + enc(playlistId), neHeaders());
+async function nePlaylistSongs(playlistId) {
+    const resp = await getJson('https://music.163.com/api/playlist/detail?id=' + enc(playlistId), neHeaders());
     const result = resp.result;
     if (!result) return [];
     return neParseSongs(result.tracks);
 }
 
 /** 网易云歌单元数据（[name, coverImgUrl]）。 */
-function nePlaylistMeta(playlistId) {
+async function nePlaylistMeta(playlistId) {
     try {
-        const resp = getJson('https://music.163.com/api/playlist/detail?id=' + enc(playlistId), neHeaders());
+        const resp = await getJson('https://music.163.com/api/playlist/detail?id=' + enc(playlistId), neHeaders());
         const result = resp.result;
         if (!result) return ['', ''];
         return [result.name || '', result.coverImgUrl || ''];
@@ -425,9 +432,9 @@ function nePlaylistMeta(playlistId) {
 }
 
 /** 网易云歌单分类目录（失败回退内置常用分类）。 */
-function neCatlist() {
+async function neCatlist() {
     try {
-        const resp = getJson('https://music.163.com/api/playlist/catlist', neHeaders(), 6000);
+        const resp = await getJson('https://music.163.com/api/playlist/catlist', neHeaders(), 6000);
         const sub = resp.sub;
         const out = [];
         if (sub) {
@@ -446,11 +453,11 @@ function neCatlist() {
 }
 
 /** 网易云歌单列表（/api/playlist/list，cat 筛选 + 30/页分页，order=hot）。 */
-function nePlaylists(cat, page) {
+async function nePlaylists(cat, page) {
     const url = 'https://music.163.com/api/playlist/list?limit=30&order=hot&total=true'
         + '&offset=' + ((page - 1) * 30)
         + (cat === '全部' || cat === '' ? '' : '&cat=' + enc(cat));
-    const resp = getJson(url, neHeaders());
+    const resp = await getJson(url, neHeaders());
     const arr = resp.playlists;
     const out = [];
     if (!arr) return out;
@@ -462,12 +469,12 @@ function nePlaylists(cat, page) {
 }
 
 /** 网易云歌单列表页（cat/extend 筛选 + 分页）。 */
-function nePlaylistPage(pg, extend) {
+async function nePlaylistPage(pg, extend) {
     try {
         const cat = (extend && extend.cat != null && String(extend.cat).trim() !== '')
             ? String(extend.cat).trim() : '全部';
         const page = pageSafe(pg);
-        const pls = nePlaylists(cat, page);
+        const pls = await nePlaylists(cat, page);
         const list = [];
         let i = 0;
         for (const p of pls) {
@@ -506,10 +513,10 @@ function nePlaylistPage(pg, extend) {
 const QQ_REFERER = 'https://y.qq.com/';
 
 /** QQ 搜索（search_for_qq_cp 老接口，music-lib 同端点；old 命名结构）。 */
-function qqSearch(kw) {
+async function qqSearch(kw) {
     const url = 'http://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp?' +
         'w=' + enc(kw) + '&format=json&p=1&n=30';
-    const resp = getJson(url, withRandomIp(headers(['Referer', QQ_REFERER, 'User-Agent', KG_UA])));
+    const resp = await getJson(url, withRandomIp(headers(['Referer', QQ_REFERER, 'User-Agent', KG_UA])));
     const data = resp.data;
     const song = data ? data.song : null;
     if (!song) {
@@ -569,11 +576,11 @@ function qqParseSong(s) {
 }
 
 /** QQ 榜单歌曲（fcg_v8_toplist_cp）。 */
-function qqToplistSongs(topId) {
+async function qqToplistSongs(topId) {
     const url = 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?' +
         'topid=' + enc(topId) + '&song_begin=0&song_num=100&format=json' +
         '&inCharset=utf8&outCharset=utf-8&notice=0&platform=h5&needNewCode=1&tpl=3&page=detail&type=top';
-    const resp = getJson(url, headers(['Referer', QQ_REFERER, 'User-Agent', WEB_UA]));
+    const resp = await getJson(url, headers(['Referer', QQ_REFERER, 'User-Agent', WEB_UA]));
     if (resp.code !== 0) return [];
     return qqParseSongList(resp.songlist);
 }
@@ -590,14 +597,14 @@ function qqParseSongList(songList) {
 }
 
 /** QQ musicu.fcg 通用 POST（wk_v15 网关参数 + data 编码；歌单列表/详情双通道共用）。 */
-function qqFcgPostData(dataObj, extraHeaders) {
+async function qqFcgPostData(dataObj, extraHeaders) {
     const url = 'https://u.y.qq.com/cgi-bin/musicu.fcg?loginUin=0&hostUin=0&format=json'
         + '&inCharset=utf-8&outCharset=utf-8&notice=0&platform=wk_v15.json&needNewCode=0&data=' + enc(JSON.stringify(dataObj));
-    return getJson(url, extraHeaders);
+    return await getJson(url, extraHeaders);
 }
 
 /** QQ 歌单歌曲（fcg_ucc_getcdinfo_byids_cp disstid；lx tx/songList getListDetail 蓝本，失败回退 aiDissInfo POST）。 */
-function qqPlaylistSongs(disstid) {
+async function qqPlaylistSongs(disstid) {
     // lx getListDetail：new_format=1 + loginUin=0 + platform=yqq.json + Origin/Referer y.qq.com
     const url = 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?'
         + 'type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=' + enc(disstid)
@@ -606,7 +613,7 @@ function qqPlaylistSongs(disstid) {
         'Origin', 'https://y.qq.com', 'User-Agent', WEB_UA]);
     let songlist = null;
     try {
-        const resp = getJson(url, hd);
+        const resp = await getJson(url, hd);
         const cdlist = resp.cdlist;
         if (cdlist && cdlist.length > 0 && resp.code === 0 && resp.subcode === 0) {
             songlist = cdlist[0] ? cdlist[0].songlist : null;
@@ -634,7 +641,7 @@ function qqPlaylistSongs(disstid) {
                     },
                 },
             };
-            const resp = postJson('https://u.y.qq.com/cgi-bin/musicu.fcg',
+            const resp = await postJson('https://u.y.qq.com/cgi-bin/musicu.fcg',
                 headers(['Referer', 'https://c.y.qq.com/', 'Content-Type', 'application/json']),
                 JSON.stringify(payload));
             const req1 = resp.req_1;
@@ -648,11 +655,11 @@ function qqPlaylistSongs(disstid) {
 }
 
 /** QQ 歌单分类（musicu.fcg playlist.PlaylistAllCategoriesServer，lx getTag 蓝本；动态失败回退空=仅推荐）。 */
-function qqPlaylistCats() {
+async function qqPlaylistCats() {
     const out = [];
     try {
         const data = { tags: { method: 'get_all_categories', param: { qq: '' }, module: 'playlist.PlaylistAllCategoriesServer' } };
-        const resp = qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
+        const resp = await qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
         const tags = resp.tags;
         const tdata = tags ? tags.data : null;
         const groups = tdata ? tdata.v_group : null;
@@ -676,17 +683,17 @@ function qqPlaylistCats() {
 }
 
 /** QQ 歌单列表抓取：分类空时回退推荐流（PlayListCategoryServer 实测间歇返回空，推荐流稳定）。 */
-function qqPlaylists(catId, page) {
-    let out = catId !== '' ? qqPlaylistsByModule(catId, page) : [];
+async function qqPlaylists(catId, page) {
+    let out = catId !== '' ? await qqPlaylistsByModule(catId, page) : [];
     if (out.length === 0) {
         if (catId !== '') log('qqPlaylists category empty cat=' + catId + ' -> fallback recommend');
-        out = qqPlaylistsByModule('', page);
+        out = await qqPlaylistsByModule('', page);
     }
     return out;
 }
 
 /** QQ 歌单列表（lx getList 蓝本）：catId 空=推荐流(PlaylistSquare.GetRecommendWhole)，非空=分类(PlayListCategoryServer)。 */
-function qqPlaylistsByModule(catId, page) {
+async function qqPlaylistsByModule(catId, page) {
     const recommend = catId === '';
     const playlist = {};
     if (recommend) {
@@ -699,7 +706,7 @@ function qqPlaylistsByModule(catId, page) {
         playlist.param = { titleid: catId, caller: '0', category_id: catId, size: 30, page: page - 1, use_page: 1 };
     }
     const data = { comm: { cv: 1602, ct: 20 }, playlist: playlist };
-    const resp = qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
+    const resp = await qqFcgPostData(data, headers(['Referer', 'https://c.y.qq.com/', 'User-Agent', WEB_UA]));
     const pl = resp.playlist;
     const pdata = pl ? pl.data : null;
     const out = [];
@@ -735,11 +742,11 @@ function qqPlaylistsByModule(catId, page) {
 }
 
 /** 秋秋歌单列表页（cat 筛选值=分类 id，空=推荐流）。 */
-function qqPlaylistPage(pg, extend) {
+async function qqPlaylistPage(pg, extend) {
     try {
         const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
         const page = pageSafe(pg);
-        const items = qqPlaylists(catId, page);
+        const items = await qqPlaylists(catId, page);
         return playlistEntriesPage('qq', items, page, items.length >= 30);
     } catch (e) {
         log('qqPlaylistPage FAIL : ' + e);
@@ -798,14 +805,14 @@ function kgParseInfoList(info) {
 }
 
 /** 酷狗搜索（mobilecdn search/song，与榜单同域名避开 songsearch 风控；大写命名兼容）。 */
-function kgSearch(kw) {
+async function kgSearch(kw) {
     const url = 'http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=' + enc(kw) +
         '&page=1&pagesize=30&showtype=1';
     let resp;
     try {
-        resp = getJson(url, kgHeaders());
+        resp = await getJson(url, kgHeaders());
     } catch (e) {
-        resp = getJson(url.replace('http://', 'https://'), kgHeaders());
+        resp = await getJson(url.replace('http://', 'https://'), kgHeaders());
     }
     if (resp.status !== 1) {
         log('kgSearch FAIL status=' + resp.status + ' kw=' + kw);
@@ -822,19 +829,19 @@ function kgSearch(kw) {
 }
 
 /** 酷狗榜单歌曲（mobilecdn rank/song）。 */
-function kgToplistSongs(rankid) {
+async function kgToplistSongs(rankid) {
     const url = 'http://mobilecdn.kugou.com/api/v3/rank/song?rankid=' + enc(rankid)
         + '&page=1&pagesize=100&version=9108&area_code=1';
-    const resp = getJson(url, kgHeaders());
+    const resp = await getJson(url, kgHeaders());
     if (resp.status !== 1) return [];
     const data = resp.data;
     return kgParseInfoList(data ? data.info : null);
 }
 
 /** 酷狗榜单目录（mobilecdn rank/list，动态；该域名 https 证书 SNI 不匹配必须 http；失败回退内置 TOP 榜）。 */
-function kgRankList() {
+async function kgRankList() {
     try {
-        const resp = getJson('http://mobilecdn.kugou.com/api/v3/rank/list?version=9108&area_code=1', kgHeaders());
+        const resp = await getJson('http://mobilecdn.kugou.com/api/v3/rank/list?version=9108&area_code=1', kgHeaders());
         const data = resp.data;
         const info = data ? data.info : null;
         const out = [];
@@ -856,19 +863,19 @@ function kgRankList() {
 }
 
 /** 酷狗歌单歌曲（mobilecdn special/song specialid；http，同榜单）。 */
-function kgPlaylistSongs(specialid) {
+async function kgPlaylistSongs(specialid) {
     const url = 'http://mobilecdn.kugou.com/api/v3/special/song?specialid=' + enc(specialid)
         + '&page=1&pagesize=300&version=9108&area_code=1';
-    const resp = getJson(url, kgHeaders());
+    const resp = await getJson(url, kgHeaders());
     const data = resp.data;
     return kgParseInfoList(data ? data.info : null);
 }
 
 /** 酷狗 v9 歌单列表抓取（lx getSongList/filterList 蓝本）：tagId 空=推荐流，非空=分类。 */
-function kgV9Playlists(tagId, page) {
+async function kgV9Playlists(tagId, page) {
     const url = 'http://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_ajax=1&cdn=cdn&t=5'
         + '&c=' + enc(tagId) + '&p=' + page;
-    const resp = getJson(url, headers(['User-Agent', WEB_UA, 'Referer', 'http://www2.kugou.kugou.com/']));
+    const resp = await getJson(url, headers(['User-Agent', WEB_UA, 'Referer', 'http://www2.kugou.kugou.com/']));
     const out = [];
     if (resp.status !== 1) return out;
     const specials = resp.special_db;
@@ -894,10 +901,10 @@ function kgV9Playlists(tagId, page) {
 }
 
 /** 酷狗 v9 歌单分类（lx getTags 蓝本：getSpecial?is_smarty=1 data.tagids 分组平铺 [tagId, name]）。 */
-function kgV9Cats() {
+async function kgV9Cats() {
     const out = [];
     try {
-        const resp = getJson('http://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_smarty=1&cdn=cdn&t=5&c=',
+        const resp = await getJson('http://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_smarty=1&cdn=cdn&t=5&c=',
             headers(['User-Agent', WEB_UA, 'Referer', 'http://www2.kugou.kugou.com/']), 6000);
         if (resp.status !== 1) return out;
         const data = resp.data;
@@ -923,11 +930,11 @@ function kgV9Cats() {
 }
 
 /** 小枸歌单列表页（cat 筛选值=v9 tag id，空=推荐流）。 */
-function kgPlaylistPage(pg, extend) {
+async function kgPlaylistPage(pg, extend) {
     try {
         const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
         const page = pageSafe(pg);
-        const items = kgV9Playlists(catId, page);
+        const items = await kgV9Playlists(catId, page);
         return playlistEntriesPage('kugou', items, page, items.length >= 20);
     } catch (e) {
         log('kgPlaylistPage FAIL : ' + e);
@@ -981,7 +988,7 @@ function sodaParseTrack(track) {
 }
 
 /** 汽水搜索（luna/search/track，Android 端参数，免签名）。 */
-function sodaSearch(kw) {
+async function sodaSearch(kw) {
     const params = [
         ['device_platform', 'android'], ['os', 'android'], ['ssmix', 'a'],
         ['cdid', '46556f98-1720-4248-83da-62b74b60b46a'], ['channel', 'xiaomi_8478_64'],
@@ -1006,7 +1013,7 @@ function sodaSearch(kw) {
         p += kv[0] + '=' + enc(kv[1]);
     }
         p += '&q=' + enc(kw) + '&cursor=0&count=20';
-    const resp = getJson('https://api.qishui.com/luna/search/track?' + p,
+    const resp = await getJson('https://api.qishui.com/luna/search/track?' + p,
         headers(['User-Agent', SODA_APP_UA, 'Content-Type', 'application/json; charset=UTF-8']));
     const groups = resp.result_groups;
     const out = [];
@@ -1058,10 +1065,10 @@ function sodaParseChartResp(resp) {
 }
 
 /** 汽水榜单歌曲（luna/pc/charts/{id}，PC App 参数失败回退移动端；再回退歌单详情）。 */
-function sodaChartSongs(chartId) {
+async function sodaChartSongs(chartId) {
     // 1) PC App charts（响应无 status_code 时视为成功，直接读 chart.track_ranks）
     try {
-        const resp = getJson('https://api.qishui.com/luna/pc/charts/' + enc(chartId) + '?' + sodaPcParams(),
+        const resp = await getJson('https://api.qishui.com/luna/pc/charts/' + enc(chartId) + '?' + sodaPcParams(),
             sodaPcHeaders());
         const parsed = sodaParseChartResp(resp);
         if (parsed.length > 0) return parsed;
@@ -1071,7 +1078,7 @@ function sodaChartSongs(chartId) {
     }
     // 2) 移动端 charts
     try {
-        const resp = getJson('https://api5-lf.qishui.com/luna/charts/' + enc(chartId) + '?charge=0',
+        const resp = await getJson('https://api5-lf.qishui.com/luna/charts/' + enc(chartId) + '?charge=0',
             headers(['User-Agent', SODA_WEB_UA]));
         const parsed = sodaParseChartResp(resp);
         if (parsed.length > 0) return parsed;
@@ -1081,7 +1088,7 @@ function sodaChartSongs(chartId) {
     }
     // 3) 歌单详情兜底（music-lib：官方榜单 ID 与推荐歌单 ID 共用链路）
     try {
-        return sodaPlaylistSongs(chartId);
+        return await sodaPlaylistSongs(chartId);
     } catch (e) {
         log('sodaChart playlist FAIL id=' + chartId + ' : ' + e);
     }
@@ -1089,8 +1096,8 @@ function sodaChartSongs(chartId) {
 }
 
 /** 汽水歌单歌曲（luna/pc/playlist/detail）。 */
-function sodaPlaylistSongs(playlistId) {
-    const resp = getJson('https://api.qishui.com/luna/pc/playlist/detail?playlist_id=' + enc(playlistId)
+async function sodaPlaylistSongs(playlistId) {
+    const resp = await getJson('https://api.qishui.com/luna/pc/playlist/detail?playlist_id=' + enc(playlistId)
         + '&aid=386088&device_platform=web&channel=pc_web',
         headers(['User-Agent', SODA_WEB_UA]));
     if (resp.status_code !== 0) return [];
@@ -1116,13 +1123,13 @@ const KW_BUILTIN_RANKS = [
 ];
 
 /** 酷我搜索：searchMusicBykeyWord（www 域名）失败回退 search.kuwo.cn r.s legacy（单引号 JSON）。 */
-function kwSearch(kw) {
+async function kwSearch(kw) {
     try {
         // www.kuwo.cn http 会 301 到 https，直接走 https
         const url = 'https://www.kuwo.cn/search/searchMusicBykeyWord?' +
             'vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json' +
             '&mobi=1&issubtitle=1&show_copyright_off=1&pn=0&rn=30&all=' + enc(kw);
-        const resp = JSON.parse(getText(url, withRandomIp(headers(['User-Agent', KW_UA]))));
+        const resp = JSON.parse(await getText(url, withRandomIp(headers(['User-Agent', KW_UA]))));
         const out = kwParseAbslist(resp.abslist);
         if (out.length > 0) return out;
     } catch (e) {
@@ -1132,7 +1139,7 @@ function kwSearch(kw) {
     try {
         const url = 'http://search.kuwo.cn/r.s?all=' + enc(kw) +
             '&ft=music&itemset=web_2013&client=kt&pcmp4=1&geo=c&vipver=1&pn=0&rn=30&rformat=json&encoding=utf8';
-        const body = getText(url, withRandomIp(headers(['User-Agent', KW_UA])));
+        const body = await getText(url, withRandomIp(headers(['User-Agent', KW_UA])));
         const resp = JSON.parse(body.replace(/'/g, '"'));
         const out = kwParseAbslist(resp.abslist);
         if (out.length > 0) return out;
@@ -1180,10 +1187,10 @@ function kwImgUrl(raw) {
 }
 
 /** 酷我榜单歌曲（kbangserver ksong.s，旧接口免登录）。 */
-function kwToplistSongs(bangId) {
+async function kwToplistSongs(bangId) {
     const url = 'http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=100&type=bang' +
         '&data=content&id=' + enc(bangId) + '&show_copyright_off=1&pcmp4=1';
-    const resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
+    const resp = await getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
     const musiclist = resp.musiclist;
     const out = [];
     if (!musiclist) return out;
@@ -1203,14 +1210,14 @@ function kwToplistSongs(bangId) {
 }
 
 /** 酷我歌单歌曲（nplserver getlistinfo，3 页×100 聚合）。 */
-function kwPlaylistSongs(pid) {
+async function kwPlaylistSongs(pid) {
     const out = [];
     for (let page = 0; page < 3; page++) {
         const url = 'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=' + enc(pid)
             + '&pn=' + page + '&rn=100&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=1&newver=1';
         let resp;
         try {
-            resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
+            resp = await getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
         } catch (e) {
             log('kwPlaylistSongs page ' + page + ' FAIL pid=' + pid + ' : ' + e);
             break;
@@ -1238,12 +1245,12 @@ function kwPlaylistSongs(pid) {
 }
 
 /** 蜗牛歌单分类（lx kw getTag 蓝本：getTagList，值={id}-{digest}）。 */
-function kwPlaylistCats() {
+async function kwPlaylistCats() {
     const out = [];
     try {
         const url = 'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0'
             + '&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576';
-        const resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])), 6000);
+        const resp = await getJson(url, withRandomIp(headers(['User-Agent', KW_UA])), 6000);
         if (resp.code !== 200) return out;
         const groups = resp.data;
         if (!groups) return out;
@@ -1268,7 +1275,7 @@ function kwPlaylistCats() {
 }
 
 /** 蜗牛歌单列表抓取（lx kw getList 蓝本）：catId 空=getRcmPlayList(order=hot)，非空=getTagPlayList。 */
-function kwPlaylists(catId, page) {
+async function kwPlaylists(catId, page) {
     const common = 'loginUid=0&loginSid=0&appUid=76039576';
     let url;
     if (catId === '') {
@@ -1277,7 +1284,7 @@ function kwPlaylists(catId, page) {
         const id = catId.indexOf('-') > 0 ? catId.substring(0, catId.indexOf('-')) : catId;
         url = 'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?' + common + '&pn=' + page + '&id=' + enc(id) + '&rn=30';
     }
-    const resp = getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
+    const resp = await getJson(url, withRandomIp(headers(['User-Agent', KW_UA])));
     if (resp.code !== 200) return [];
     const data = resp.data;
     const arr = data ? data.data : null;
@@ -1303,11 +1310,11 @@ function kwPlaylists(catId, page) {
 }
 
 /** 蜗牛歌单列表页（cat 筛选值={id}-{digest}，空=推荐）。 */
-function kwPlaylistPage(pg, extend) {
+async function kwPlaylistPage(pg, extend) {
     try {
         const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
         const page = pageSafe(pg);
-        const items = kwPlaylists(catId, page);
+        const items = await kwPlaylists(catId, page);
         return playlistEntriesPage('kuwo', items, page, items.length >= 30);
     } catch (e) {
         log('kwPlaylistPage FAIL : ' + e);
@@ -1322,9 +1329,9 @@ function mgHeaders() {
 }
 
 /** 咪咕搜索（bmw search/song v1.0，items[].song 含 lrcUrl/copyrightId；miguMusic-api-enhanced 蓝本，失败回退 search_all.do）。 */
-function mgSearch(kw) {
+async function mgSearch(kw) {
     try {
-        const resp = getJson('https://app.c.nf.migu.cn/bmw/search/song/v1.0?pageNo=1&text=' + enc(kw), mgHeaders());
+        const resp = await getJson('https://app.c.nf.migu.cn/bmw/search/song/v1.0?pageNo=1&text=' + enc(kw), mgHeaders());
         if (resp.code === '000000') {
             const data = resp.data;
             const items = data ? data.items : null;
@@ -1344,7 +1351,7 @@ function mgSearch(kw) {
     const url = 'http://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do?' +
         'ua=Android_migu&version=5.0.1&text=' + enc(kw) + '&pageNo=1&pageSize=20' +
         '&searchSwitch=' + enc('{"song":1,"album":0,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}');
-    const resp = getJson(url, mgHeaders());
+    const resp = await getJson(url, mgHeaders());
     const songData = resp.songResultData;
     const result = songData ? songData.result : null;
     const out = [];
@@ -1412,13 +1419,13 @@ function mgImgUrl(image) {
 }
 
 /** 咪咕榜单歌曲（bmw rank-info，songData 内嵌歌曲 JSON）。 */
-function mgToplistSongs(rankId) {
+async function mgToplistSongs(rankId) {
     const out = [];
     const seen = new Set();
     for (let pageNo = 1; pageNo <= 2; pageNo++) {
         let resp;
         try {
-            resp = getJson('https://app.c.nf.migu.cn/bmw/rank/rank-info/v1.0?pageNo=' + pageNo
+            resp = await getJson('https://app.c.nf.migu.cn/bmw/rank/rank-info/v1.0?pageNo=' + pageNo
                 + '&rankId=' + enc(rankId), mgHeaders());
         } catch (e) {
             log('mgToplistSongs page ' + pageNo + ' FAIL id=' + rankId + ' : ' + e);
@@ -1443,20 +1450,20 @@ function mgToplistSongs(rankId) {
 }
 
 /** 咪咕榜单目录（pc/bmw rank-index v1.0 主通道 + bmw v2.0 回退，动态；失败回退内置热歌榜）。 */
-function mgRankList() {
+async function mgRankList() {
     // miguMusic-api-enhanced rank_index.ts 蓝本：app.c.nf.migu.cn/pc/bmw（实测可达）
-    let out = mgRankIndex('https://app.c.nf.migu.cn/pc/bmw/rank/rank-index/v1.0');
+    let out = await mgRankIndex('https://app.c.nf.migu.cn/pc/bmw/rank/rank-index/v1.0');
     if (out.length > 0) return out;
     // 旧 app.u.nf.migu.cn v2.0 回退
-    out = mgRankIndex('https://app.u.nf.migu.cn/bmw/rank/rank-index/v2.0');
+    out = await mgRankIndex('https://app.u.nf.migu.cn/bmw/rank/rank-index/v2.0');
     if (out.length > 0) return out;
     return [['83048887', '咪咕全网热歌榜', '']];
 }
 
 /** 咪咕榜单目录拉取（data.contents[].contents[]，rankId/rankName/imageUrl；两组端点同构）。 */
-function mgRankIndex(url) {
+async function mgRankIndex(url) {
     try {
-        const resp = getJson(url, mgHeaders(), 6000);
+        const resp = await getJson(url, mgHeaders(), 6000);
         if (resp.code != null && resp.code !== '000000') {
             log('mgRankIndex ' + url + ' code=' + resp.code);
             return [];
@@ -1489,12 +1496,12 @@ function mgRankIndex(url) {
 }
 
 /** 咪咕歌单歌曲（MIGUM3.0 playlist/song v2.0）。 */
-function mgPlaylistSongs(playlistId) {
+async function mgPlaylistSongs(playlistId) {
     const out = [];
     for (let pageNo = 1; pageNo <= 3; pageNo++) {
         let resp;
         try {
-            resp = getJson('https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?'
+            resp = await getJson('https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?'
                 + 'pageNo=' + pageNo + '&pageSize=50&playlistId=' + enc(playlistId), mgHeaders());
         } catch (e) {
             log('mgPlaylistSongs page ' + pageNo + ' FAIL id=' + playlistId + ' : ' + e);
@@ -1514,10 +1521,10 @@ function mgPlaylistSongs(playlistId) {
 }
 
 /** 小蜜歌单分类（lx mg getTag 蓝本：musiclistplaza-taglist，texts=[name, id]）。 */
-function mgPlaylistCats() {
+async function mgPlaylistCats() {
     const out = [];
     try {
-        const resp = getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-taglist/release', mgHeaders(), 6000);
+        const resp = await getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-taglist/release', mgHeaders(), 6000);
         if (resp.code !== '000000') return out;
         const data = resp.data;
         if (!data) return out;
@@ -1563,13 +1570,13 @@ function mgCollectPlaylists(arr, out, ids) {
 }
 
 /** 小蜜歌单列表抓取（lx mg getList 蓝本）：catId 空=playlist-square-recommend，非空=musiclistplaza-listbytag。 */
-function mgPlaylists(catId, page) {
+async function mgPlaylists(catId, page) {
     let resp;
     if (catId === '') {
-        resp = getJson('https://app.c.nf.migu.cn/pc/bmw/page-data/playlist-square-recommend/v1.0'
+        resp = await getJson('https://app.c.nf.migu.cn/pc/bmw/page-data/playlist-square-recommend/v1.0'
             + '?templateVersion=2&pageNo=' + page, mgHeaders());
     } else {
-        resp = getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-listbytag/release'
+        resp = await getJson('https://app.c.nf.migu.cn/pc/v1.0/template/musiclistplaza-listbytag/release'
             + '?pageNumber=' + page + '&templateVersion=2&tagId=' + enc(catId), mgHeaders());
     }
     const out = [];
@@ -1603,11 +1610,11 @@ function mgPlaylists(catId, page) {
 }
 
 /** 小蜜歌单列表页（cat 筛选值=tagId，空=推荐）。 */
-function mgPlaylistPage(pg, extend) {
+async function mgPlaylistPage(pg, extend) {
     try {
         const catId = extend && extend.cat != null ? String(extend.cat).trim() : '';
         const page = pageSafe(pg);
-        const items = mgPlaylists(catId, page);
+        const items = await mgPlaylists(catId, page);
         return playlistEntriesPage('migu', items, page, items.length >= 30);
     } catch (e) {
         log('mgPlaylistPage FAIL : ' + e);
@@ -1629,7 +1636,7 @@ function hotRankId(platform) {
 }
 
 /** 各平台榜单目录：[id, name, cover]。 */
-function rankList(platform) {
+async function rankList(platform) {
     if (platform === 'netease') {
         return [
             ['3778678', '云音乐热歌榜', ''],
@@ -1651,75 +1658,75 @@ function rankList(platform) {
         return KW_BUILTIN_RANKS.map((r) => [r[0], r[1], '']);
     }
     if (platform === 'kugou') {
-        return kgRankList();
+        return await kgRankList();
     }
     if (platform === 'migu') {
-        return mgRankList();
+        return await mgRankList();
     }
     return [];
 }
 
 /** 平台榜单歌曲统一入口（detailContent 与 hot tab 共用）。 */
-function rankSongs(platform, rankId) {
+async function rankSongs(platform, rankId) {
     if (rankId == null || rankId === '') return [];
     switch (platform) {
         case 'netease':
-            return nePlaylistSongs(rankId);
+            return await nePlaylistSongs(rankId);
         case 'qq':
-            return qqToplistSongs(rankId);
+            return await qqToplistSongs(rankId);
         case 'kugou':
-            return kgToplistSongs(rankId);
+            return await kgToplistSongs(rankId);
         case 'soda':
-            return sodaChartSongs(rankId);
+            return await sodaChartSongs(rankId);
         case 'kuwo':
-            return kwToplistSongs(rankId);
+            return await kwToplistSongs(rankId);
         case 'migu':
-            return mgToplistSongs(rankId);
+            return await mgToplistSongs(rankId);
         default:
             return [];
     }
 }
 
 /** 平台歌单歌曲统一入口。 */
-function playlistSongs(platform, playlistId) {
+async function playlistSongs(platform, playlistId) {
     switch (platform) {
         case 'netease':
-            return nePlaylistSongs(playlistId);
+            return await nePlaylistSongs(playlistId);
         case 'qq':
-            return qqPlaylistSongs(playlistId);
+            return await qqPlaylistSongs(playlistId);
         case 'kugou':
-            return kgPlaylistSongs(playlistId);
+            return await kgPlaylistSongs(playlistId);
         case 'soda':
-            return sodaPlaylistSongs(playlistId);
+            return await sodaPlaylistSongs(playlistId);
         case 'kuwo':
-            return kwPlaylistSongs(playlistId);
+            return await kwPlaylistSongs(playlistId);
         case 'migu':
-            return mgPlaylistSongs(playlistId);
+            return await mgPlaylistSongs(playlistId);
         default:
             return [];
     }
 }
 
 /** 单平台搜索入口。 */
-function searchOne(platform, kw) {
+async function searchOne(platform, kw) {
     switch (platform) {
-        case 'netease': return neSearch(kw);
-        case 'qq': return qqSearch(kw);
-        case 'kugou': return kgSearch(kw);
-        case 'soda': return sodaSearch(kw);
-        case 'kuwo': return kwSearch(kw);
-        case 'migu': return mgSearch(kw);
-        default: return parallelSearch(kw);
+        case 'netease': return await neSearch(kw);
+        case 'qq': return await qqSearch(kw);
+        case 'kugou': return await kgSearch(kw);
+        case 'soda': return await sodaSearch(kw);
+        case 'kuwo': return await kwSearch(kw);
+        case 'migu': return await mgSearch(kw);
+        default: return await parallelSearch(kw);
     }
 }
 
 /** 多平台并行搜索（每家前 10 条，按平台交错排列）。
  *  QuickJS 无线程：Java 线程池并发 → 顺序执行（结果结构不变）。 */
-function parallelSearch(kw) {
+async function parallelSearch(kw) {
     const buckets = [];
     for (const p of PLATFORMS) {
         try {
-            buckets.push(searchOne(p, kw));
+            buckets.push(await searchOne(p, kw));
         } catch (e) {
             log('search ' + p + ' FAIL: ' + e);
         }
@@ -1736,12 +1743,12 @@ function parallelSearch(kw) {
 }
 
 /** 聚合热歌榜：六平台热歌抓取（每家前 40），按 歌名+歌手 去重，轮询交错合并。 */
-function hotMerge() {
+async function hotMerge() {
     const perPlatform = 40;
     const buckets = [];
     for (const p of PLATFORMS) {
         try {
-            const songs = rankSongs(p, hotRankId(p));
+            const songs = await rankSongs(p, hotRankId(p));
             buckets.push(songs.length > perPlatform ? songs.slice(0, perPlatform) : songs);
         } catch (e) {
             log('hotMerge ' + p + ' FAIL: ' + e);
@@ -1823,7 +1830,7 @@ function luoxueMusicInfo(source, songId) {
 }
 
 /** 取播放直链；失败返回 ""（调用方回退官方链路）。 */
-function luoxueStream(platform, songId) {
+async function luoxueStream(platform, songId) {
     const source = luoxueMapSource(platform);
     if (source == null || songId == null || songId === '') return '';
     try {
@@ -1831,7 +1838,7 @@ function luoxueStream(platform, songId) {
             musicInfo: luoxueMusicInfo(source, songId),
             type: '128k',
         });
-        const j = JSON.parse(luoxueHttpRaw(LUOXUE_BASE + '/' + source, 'POST', body, {
+        const j = JSON.parse(await luoxueHttpRaw(LUOXUE_BASE + '/' + source, 'POST', body, {
             'Content-Type': 'application/json',
             'User-Agent': LUOXUE_UA,
             'Accept': 'application/json',
@@ -1843,7 +1850,7 @@ function luoxueStream(platform, songId) {
             return url.startsWith('http') ? url : '';
         }
         if (code === 303) {
-            return luoxueFollow303(j.data);
+            return await luoxueFollow303(j.data);
         }
         log('luoxue stream code=' + code + ' msg=' + (j.msg || '') + ' p=' + platform);
     } catch (e) {
@@ -1853,7 +1860,7 @@ function luoxueStream(platform, songId) {
 }
 
 /** 303：执行服务器下发的二次请求模板，按 check 校验、按 url 路径提取直链（各平台模板字段不齐，全路径判空）。 */
-function luoxueFollow303(data) {
+async function luoxueFollow303(data) {
     const rq = data ? data.request : null;
     if (!rq || (rq.url || '') === '') return '';
     const respSpec = data ? data.response : null;
@@ -1865,7 +1872,7 @@ function luoxueFollow303(data) {
     const method = opts ? (opts.method || 'GET') : 'GET';
     let raw;
     try {
-        raw = luoxueHttpRaw(rq.url, String(method).toUpperCase() === 'POST' ? 'POST' : 'GET',
+        raw = await luoxueHttpRaw(rq.url, String(method).toUpperCase() === 'POST' ? 'POST' : 'GET',
             method.toUpperCase() === 'POST' ? (opts ? (opts.body || '') : '') : '', reqHeaders);
     } catch (e) {
         log('luoxue 303 follow FAIL: ' + e);
@@ -1914,8 +1921,8 @@ function luoxueDig(cur, path) {
     return cur;
 }
 
-function luoxueHttpRaw(url, method, body, reqHeaders) {
-    const res = req(url, {
+async function luoxueHttpRaw(url, method, body, reqHeaders) {
+    const res = await req(url, {
         method: String(method || 'get').toLowerCase(),
         headers: reqHeaders || {},
         body: body && body !== '' && String(method).toUpperCase() === 'POST' ? body : undefined,
@@ -1945,7 +1952,7 @@ const hostClearTimeoutFn = typeof globalThis.clearTimeout === 'function' ? globa
 // ---------------- lx.request 的 HTTP 实现（LxHttp.java 1:1） ----------------
 
 /** 返回响应 JSON：{statusCode, statusMessage, headers, body}。 */
-function lxHttp(url, optionsJson) {
+async function lxHttp(url, optionsJson) {
     let o = {};
     if (optionsJson != null && optionsJson !== '') {
         try { o = JSON.parse(optionsJson); } catch (e) { o = {}; }
@@ -1986,7 +1993,7 @@ function lxHttp(url, optionsJson) {
         reqOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
     }
 
-    const res = req(url, reqOpts);
+    const res = await req(url, reqOpts);
     const text = res.content || '';
     // 壳 req 无状态码：node 桩带 code；壳内启发式（content 非空→200，空→0）
     let statusCode = (res && typeof res.code === 'number' && res.code > 0) ? res.code
@@ -2224,7 +2231,7 @@ function lxAbbreviate(s) {
 }
 
 /** 构造 globalThis.lx 宿主对象（LxHost.install 1:1 注入面）。 */
-function lxInstallHost() {
+async function lxInstallHost() {
     const lx = {};
 
     const names = {
@@ -2261,7 +2268,7 @@ function lxInstallHost() {
     };
 
     // lx.request：同步桥 —— 宿主 req 同步完成后回调在 request 调用返回前执行
-    lx.request = function () {
+    lx.request = async function () {
         const args = arguments;
         const cb = args.length > 2 ? args[2]
             : (args.length > 1 && typeof args[1] === 'function' ? args[1] : null);
@@ -2276,7 +2283,7 @@ function lxInstallHost() {
             try { optJson = JSON.stringify(options); } catch (e) { optJson = '{}'; }
         }
         try {
-            const resp = lxHttp(url, optJson);
+            const resp = await lxHttp(url, optJson);
             cb(null, resp, resp.body);
         } catch (e) {
             const msg = e && e.message ? String(e.message) : String(e);
@@ -2459,7 +2466,7 @@ async function resolveScript(ext) {
     let e = String(ext).trim();
     if (e.startsWith('http://') || e.startsWith('https://')) {
         // 网络脚本：req 下载（Java 版另有原始 UTF-8 路径 RawPathFetcher 回退，宿主 req 直通即可）
-        const res = req(e, {
+        const res = await req(e, {
             method: 'get',
             headers: { 'User-Agent': 'Mozilla/5.0' },
             timeout: 15000,
@@ -2523,7 +2530,7 @@ function extImportCandidates(e) {
 
 // ---------------- lx 脚本实例生命周期（LxScript.start 1:1） ----------------
 
-function lxEnsure() {
+async function lxEnsure() {
     if (lxReady || lxInitPromise != null) return lxInitPromise || Promise.resolve();
     lxInitPromise = (async () => {
         try {
@@ -2537,7 +2544,7 @@ function lxEnsure() {
                 lxInfoName = lxLabel;
             }
             // 宿主安装必须先于脚本求值（脚本顶层 const {...} = globalThis.lx）
-            lxInstallHost();
+            await lxInstallHost();
             if (resolved.imports) {
                 let ok = false;
                 for (const spec of resolved.imports) {
@@ -2632,9 +2639,9 @@ function lxExtractDebug(r) {
 }
 
 /** 流探活：Range GET 1KB，200/206 视为可用（脚本返回的第三方直链时效短，403 常见）。 */
-function lxStreamReachable(url) {
+async function lxStreamReachable(url) {
     try {
-        const res = req(url, {
+        const res = await req(url, {
             method: 'get',
             headers: { 'Range': 'bytes=0-1023', 'User-Agent': 'Mozilla/5.0' },
             timeout: 4000,
@@ -2655,13 +2662,13 @@ function isPromise(v) {
 /** source: wy/tx/kg/kw/mg；songId: 平台歌曲 id/hash/songmid。
  *  handler 可能返回 Promise（async 处理器）：返回 Promise<string>（同步 handler
  *  走 Promise.resolve 快路径，语义一致）。 */
-function lxMusicUrl(source, songId) {
+async function lxMusicUrl(source, songId) {
     if (!source || !songId) return Promise.resolve('');
-    return lxEnsure().then(() => {
+    return await lxEnsure().then(async () => {
         if (!lxReady || lxHandler == null) return '';
         const list = lxQualityList(source);
         let i = 0;
-        function step() {
+        async function step() {
             while (true) {
                 if (i >= list.length) return '';
                 const q = list[i++];
@@ -2682,31 +2689,31 @@ function lxMusicUrl(source, songId) {
                     continue;
                 }
                 if (isPromise(r)) {
-                    return r.then((v) => finishQ(v, q)).catch((e) => {
+                    return r.then(async (v) => await finishQ(v, q)).catch(async (e) => {
                         log('musicUrl FAIL src=' + source + ' q=' + q + ' id=' + songId + ' : ' + lxExtractDebug(e));
-                        return step();
+                        return await step();
                     });
                 }
-                return finishQ(r, q);
+                return await finishQ(r, q);
             }
         }
-        function finishQ(r, q) {
+        async function finishQ(r, q) {
             const url = lxExtractUrl(r);
             if (url && url.startsWith('http')) {
                 // 脚本可能返回已失效直链（403/404），探活失败视为该音质不可用，
                 // 继续下一音质；全部失败返回 "" 走 LuoxueApi/官方流兜底
-                if (!lxStreamReachable(url)) {
+                if (!await lxStreamReachable(url)) {
                     log('musicUrl 拒绝(非200) src=' + source + ' q=' + q + ' id=' + songId);
-                    return step();
+                    return await step();
                 }
                 log('musicUrl ok src=' + source + ' q=' + q + ' id=' + songId
                     + ' url=' + url.substring(0, Math.min(url.length, 150)));
                 return url;
             }
             log('musicUrl 空 src=' + source + ' q=' + q + ' id=' + songId + ' r=' + lxExtractDebug(r));
-            return step();
+            return await step();
         }
-        return step();
+        return await step();
     });
 }
 
@@ -2722,21 +2729,21 @@ function lxMusicUrl(source, songId) {
 const CATS_CACHE = new Map();
 
 /** 分类统一出口：缓存优先，未命中同步拉取。netease 返回 [名,名]，其余 [tagId, 名]。 */
-function catsOf(platform) {
+async function catsOf(platform) {
     const hit = CATS_CACHE.get(platform);
     if (hit) return hit;
     let out = [];
     try {
         if (platform === 'netease') {
-            out = neCatlist().map((n) => [n, n]);
+            out = await neCatlist().map((n) => [n, n]);
         } else if (platform === 'kugou') {
-            out = kgV9Cats();
+            out = await kgV9Cats();
         } else if (platform === 'qq') {
-            out = qqPlaylistCats();
+            out = await qqPlaylistCats();
         } else if (platform === 'kuwo') {
-            out = kwPlaylistCats();
+            out = await kwPlaylistCats();
         } else if (platform === 'migu') {
-            out = mgPlaylistCats();
+            out = await mgPlaylistCats();
         }
     } catch (e) {
         log('catsOf ' + platform + ' FAIL : ' + e);
@@ -2749,10 +2756,10 @@ function catsOf(platform) {
  * 五平台分类拉取（catsParallel 等价）：Java 侧线程池并行 + 6s 截断；JS 同步宿主无并行能力，
  * 改为顺序拉取 + 单请求 6s 短超时 + 进程缓存，失败回退缓存或空（仅「全部」筛选）。
  */
-function catsAllPlatforms() {
+async function catsAllPlatforms() {
     const out = {};
     for (const p of ['netease', 'kugou', 'qq', 'kuwo', 'migu']) {
-        out[p] = catsOf(p);
+        out[p] = await catsOf(p);
     }
     return out;
 }
@@ -2769,7 +2776,7 @@ function catsJson(cats) {
 
 // ============================ 目录链路（homeContent/categoryContent） ============================
 
-function musicHomeContent(filter) {
+async function musicHomeContent(filter) {
     try {
         const classes = [
             { type_id: 'hot', type_name: '热歌榜' },
@@ -2787,7 +2794,7 @@ function musicHomeContent(filter) {
         const result = { class: classes };
         if (filter) {
             // 五平台分类拉取（缓存优先 + 短超时），filters 按 Java 协议 key=cat name=分类
-            const catsAll = catsAllPlatforms();
+            const catsAll = await catsAllPlatforms();
             const filters = {};
             for (const p of ['netease', 'kugou', 'qq', 'kuwo', 'migu']) {
                 filters[p] = [{ key: 'cat', name: '分类', value: catsJson(catsAll[p] || []) }];
@@ -2803,31 +2810,31 @@ function musicHomeContent(filter) {
 
 // ============================ categoryContent（MusicCore.categoryContent("all") 结构对齐） ============================
 
-function musicCategoryContent(tid, pg, filter, extend) {
+async function musicCategoryContent(tid, pg, filter, extend) {
     const platformOfTid = tid == null ? '' : String(tid).trim();
     const ex = extend || {};
     try {
         if (platformOfTid === 'hot') {
-            return songsToPageData(hotMerge());
+            return songsToPageData(await hotMerge());
         }
         if (platformOfTid.endsWith('_rank')) {
             const p = platformOfTid.substring(0, platformOfTid.length - 5);
-            return rankPage(p);
+            return await rankPage(p);
         }
         if (platformOfTid === 'netease') {
-            return nePlaylistPage(pg, ex);
+            return await nePlaylistPage(pg, ex);
         }
         if (platformOfTid === 'kugou') {
-            return kgPlaylistPage(pg, ex);
+            return await kgPlaylistPage(pg, ex);
         }
         if (platformOfTid === 'qq') {
-            return qqPlaylistPage(pg, ex);
+            return await qqPlaylistPage(pg, ex);
         }
         if (platformOfTid === 'kuwo') {
-            return kwPlaylistPage(pg, ex);
+            return await kwPlaylistPage(pg, ex);
         }
         if (platformOfTid === 'migu') {
-            return mgPlaylistPage(pg, ex);
+            return await mgPlaylistPage(pg, ex);
         }
         return pageDataEmpty(pageSafe(pg));
     } catch (e) {
@@ -2846,9 +2853,9 @@ function pageSafe(pg) {
 }
 
 /** 榜单卡片目录页（MusicCore.rankPage 1:1）。 */
-function rankPage(p) {
+async function rankPage(p) {
     try {
-        const ranks = rankList(p);
+        const ranks = await rankList(p);
         const list = [];
         for (const r of ranks) {
             list.push({
@@ -2869,13 +2876,13 @@ function rankPage(p) {
 
 // ============================ 搜索（MusicSpiderBase.searchContent("all") 结构对齐） ============================
 
-function musicSearchContent(key, quick) {
+async function musicSearchContent(key, quick) {
     const t0 = Date.now();
     const keyword = key == null ? '' : String(key).trim();
     if (keyword === '' || keyword.length > 60) return pageDataEmpty(1);
     log('searchContent enter p=all kw=[' + keyword + '] quick=' + quick);
     try {
-        const songs = parallelSearch(keyword);
+        const songs = await parallelSearch(keyword);
         log('searchContent done p=all kw=[' + keyword + '] items=' + songs.length
             + ' cost=' + (Date.now() - t0) + 'ms');
         return songsToPageData(songs);
@@ -2887,12 +2894,12 @@ function musicSearchContent(key, quick) {
 
 // ============================ 详情（MusicCore.detailContent 结构对齐） ============================
 
-function musicDetailContent(ids) {
+async function musicDetailContent(ids) {
     const t0 = Date.now();
     const id = String(ids[0]);
     const parts = id.split('_', 3);
     if (parts.length === 2) {
-        return singleDetail(id, t0);
+        return await singleDetail(id, t0);
     }
     if (parts.length !== 3) {
         log('detailContent invalid id=' + id);
@@ -2905,16 +2912,16 @@ function musicDetailContent(ids) {
         let songs;
         let title;
         if (kind === 'toplist') {
-            songs = rankSongs(platform, realId);
+            songs = await rankSongs(platform, realId);
             title = platformName(platform) + ' · 榜单';
         } else if (kind === 'playlist') {
             let listName = '', listCover = '';
             if (platform === 'netease') {
-                const meta = nePlaylistMeta(realId);
+                const meta = await nePlaylistMeta(realId);
                 listName = meta[0];
                 listCover = meta[1];
             }
-            songs = playlistSongs(platform, realId);
+            songs = await playlistSongs(platform, realId);
             title = listName === '' ? platformName(platform) + ' · 歌单' : listName;
         } else {
             log('detailContent unknown kind=' + kind);
@@ -2955,9 +2962,9 @@ function musicDetailContent(ids) {
 }
 
 /** 单曲详情（2 段 uid）。 */
-function singleDetail(uid, t0) {
+async function singleDetail(uid, t0) {
     try {
-        const s = songInfo(uid);
+        const s = await songInfo(uid);
         const name = s == null ? uid : s.name;
         const artist = s == null ? '' : s.artist;
         const v = {
@@ -2979,7 +2986,7 @@ function singleDetail(uid, t0) {
 }
 
 /** 单曲信息（action song 用；MusicCore.songInfo 子集：qqSongDetail 未移植走搜索回退）。 */
-function songInfo(uid) {
+async function songInfo(uid) {
     const parts = splitUid(uid);
     if (parts == null) return null;
     const platform = parts[0], songId = parts[1];
@@ -2987,7 +2994,7 @@ function songInfo(uid) {
         if (platform === 'kugou') return Song('kugou', songId, songId, '', '', '', 0);
         const cached = songByUid(uid);
         if (cached) return cached;
-        const songs = searchOne(platform, songId);
+        const songs = await searchOne(platform, songId);
         for (const s of songs) {
             if (s.id === songId) return s;
         }
@@ -2997,14 +3004,14 @@ function songInfo(uid) {
 
 // ============================ action（MusicCore.action 子集） ============================
 
-function musicAction(action) {
+async function musicAction(action) {
     if (action == null || action === '') return null;
     const t0 = Date.now();
     try {
         log('action enter ' + action);
         if (action.startsWith('song:')) {
             const uid = action.substring(5);
-            const s = songInfo(uid);
+            const s = await songInfo(uid);
             if (s == null) return '{"error":"song not found"}';
             return JSON.stringify({ song: songJson(s) });
         }
@@ -3012,7 +3019,7 @@ function musicAction(action) {
             const parts = action.split(':', 3);
             if (parts.length < 3) return '{"error":"invalid search action"}';
             const platform = parts[1], kw = parts[2];
-            let songs = platform === 'all' ? parallelSearch(kw) : searchOne(platform, kw);
+            let songs = platform === 'all' ? await parallelSearch(kw) : await searchOne(platform, kw);
             if (songs.length > 30) songs = songs.slice(0, 30);
             const arr = songs.map(songJson);
             log('action search done kw=' + kw + ' items=' + songs.length + ' cost=' + (Date.now() - t0) + 'ms');
@@ -3031,15 +3038,15 @@ function musicAction(action) {
 
 // ============================ playerContent（LxSource.playerContent 1:1） ============================
 
-function lxPlayerContent(flag, id, vipFlags) {
+async function lxPlayerContent(flag, id, vipFlags) {
     const t0 = Date.now();
     if (flag !== 'MV') {
         const uid = splitUid(String(id));
         if (uid != null) {
-            const lxP = lxMusicUrl(luoxueMapSource(uid[0]) || '', uid[1]);
-            const finish = (url) => {
+            const lxP = await lxMusicUrl(luoxueMapSource(uid[0]) || '', uid[1]);
+            const finish = async (url) => {
                 if (url == null) url = '';
-                if (url === '') url = luoxueStream(uid[0], uid[1]);
+                if (url === '') url = await luoxueStream(uid[0], uid[1]);
                 if (url != null && url !== '') {
                     try {
                         const r = {
@@ -3084,7 +3091,7 @@ function lxPlayerContent(flag, id, vipFlags) {
 export default {
     /** ext = lx 脚本路径（壳传入接口 json 相对路径形态，如 lib 下的 lx_xinghai.js；node 测试可传绝对路径）。
      *  对齐 LxSource.java：每次 init 用新 ext 重建脚本实例（旧实例状态丢弃）。 */
-    init(ext) {
+    async init(ext) {
         const e = ext || '';
         if (e !== lxExt) {
             lxExt = e;
@@ -3098,13 +3105,13 @@ export default {
             const m = /[^/\\]+\.js$/.exec(lxExt);
             return m ? m[0].replace(/\.js$/, '') : 'lxsource';
         })();
-        const p = lxEnsure();
+        const p = await lxEnsure();
         // 壳 Async.run 支持 Promise 返回（init 完成即 inited/脚本就绪）
         return p.then(() => '');
     },
 
-    home(filter) {
-        return musicHomeContent(filter);
+    async home(filter) {
+        return await musicHomeContent(filter);
     },
 
     homeVod() {
@@ -3112,26 +3119,26 @@ export default {
         return '';
     },
 
-    category(tid, pg, filter, extend) {
-        return musicCategoryContent(tid, pg, filter, extend || {});
+    async category(tid, pg, filter, extend) {
+        return await musicCategoryContent(tid, pg, filter, extend || {});
     },
 
-    detail(id) {
-        return musicDetailContent([String(id)]);
+    async detail(id) {
+        return await musicDetailContent([String(id)]);
     },
 
-    search(key, quick) {
-        return musicSearchContent(key, quick);
+    async search(key, quick) {
+        return await musicSearchContent(key, quick);
     },
 
     /** 取流：lx 脚本 musicUrl → LuoxueApi 聚合兜底。handler 为 async 时返回 Promise
      *  （壳 Async.run 支持；node run.mjs await 兼容）。 */
-    play(flag, id, vipFlags) {
-        return lxPlayerContent(flag, id, vipFlags);
+    async play(flag, id, vipFlags) {
+        return await lxPlayerContent(flag, id, vipFlags);
     },
 
-    action(action) {
-        return musicAction(action);
+    async action(action) {
+        return await musicAction(action);
     },
 };
 
