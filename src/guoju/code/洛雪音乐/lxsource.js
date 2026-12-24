@@ -3105,7 +3105,7 @@ export default {
             const m = /[^/\\]+\.js$/.exec(lxExt);
             return m ? m[0].replace(/\.js$/, '') : 'lxsource';
         })();
-        const p = await lxEnsure();
+        const p = lxEnsure();
         // 壳 Async.run 支持 Promise 返回（init 完成即 inited/脚本就绪）
         return p.then(() => '');
     },
