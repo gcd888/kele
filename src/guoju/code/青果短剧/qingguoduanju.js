@@ -997,13 +997,31 @@ function boxOf(d, at, limit) {
     return { start: at, end: at + size, body: at + header, type: ascii4(d, at + 4) };
 }
 function boxFind(d, type, start, limit) {
+    // QuickJS 下循环内每次 type.charCodeAt(0) 都是一次方法调用（百万次迭代放大到秒级）；
+    // 循环外预取 4 字节字符码做纯数字比较，命中后仍交原 boxOf 判定，匹配语义 100% 不变。
+    const c0 = type.charCodeAt(0), c1 = type.charCodeAt(1), c2 = type.charCodeAt(2), c3 = type.charCodeAt(3);
     for (let at = start; at <= limit - 8; at++) {
-        if (d[at + 4] === type.charCodeAt(0)) {
-            const b = boxOf(d, at, limit);
-            if (b && type === b.type) return b;
-        }
+        if (d[at + 4] !== c0 || d[at + 5] !== c1 || d[at + 6] !== c2 || d[at + 7] !== c3) continue;
+        const b = boxOf(d, at, limit);
+        if (b) return b;
     }
     return null;
+}
+
+// 按 box 边界步进查直接子盒（O(子盒数) 步完成，替代百万次逐字节扫描）；未命中再回退 boxFind 兜底非标准布局。
+function boxChildFind(d, type, start, limit) {
+    let at = start;
+    while (at <= limit - 8) {
+        const b = boxOf(d, at, limit);
+        if (!b || b.end <= at) break;
+        if (b.type === type) return b;
+        at = b.end;
+    }
+    return null;
+}
+
+function boxStblChild(d, type, stbl) {
+    return boxChildFind(d, type, stbl.body, stbl.end) || boxFind(d, type, stbl.body, stbl.end);
 }
 function countOf(d, at, limit) {
     if (at + 4 > limit) throw new Error('索引越界');
@@ -1038,7 +1056,8 @@ function prepare(data, key) {
     const moov = boxOf(data, u32read(data, 0), data.length);
     if (!moov || moov.type !== 'moov') throw new Error('视频索引不完整');
 
-    const samples = [];
+    let samples = [];
+    const trackRanges = [];
     const header = data.slice();
     const moovEnd = moov.end;
     let cursor = moov.body;
@@ -1049,12 +1068,12 @@ function prepare(data, key) {
         if (track.type !== 'trak') continue;
         const stbl = boxFind(data, 'stbl', track.body, track.end);
         if (!stbl) continue;
-        const saiz = boxFind(data, 'saiz', stbl.body, stbl.end);
-        const saio = boxFind(data, 'saio', stbl.body, stbl.end);
-        const stsz = boxFind(data, 'stsz', stbl.body, stbl.end);
-        const stsc = boxFind(data, 'stsc', stbl.body, stbl.end);
-        let chunks = boxFind(data, 'stco', stbl.body, stbl.end);
-        if (!chunks) chunks = boxFind(data, 'co64', stbl.body, stbl.end);
+        const saiz = boxStblChild(data, 'saiz', stbl);
+        const saio = boxStblChild(data, 'saio', stbl);
+        const stsz = boxStblChild(data, 'stsz', stbl);
+        const stsc = boxStblChild(data, 'stsc', stbl);
+        let chunks = boxStblChild(data, 'stco', stbl);
+        if (!chunks) chunks = boxStblChild(data, 'co64', stbl);
         if (!saiz) continue;
         if (!saio) throw new Error('视频加密索引缺失');
         if (!stsz) throw new Error('样本索引缺失');
@@ -1104,6 +1123,7 @@ function prepare(data, key) {
         for (let i = 0; i < n; i++) auxTotal += auxSizes[i];
         if (aux < 0 || aux + auxTotal > data.length) throw new Error('辅助数据超出索引范围');
 
+        const segStart = samples.length;
         let sampleIndex = 0;
         let entry = 0;
         for (let chunk = 0; chunk < chunkCount; chunk++) {
@@ -1116,11 +1136,9 @@ function prepare(data, key) {
                 const length = sizes[sampleIndex];
                 const auxSize = auxSizes[sampleIndex];
                 if (length <= 0 || auxSize < 8) throw new Error('样本索引异常');
-                const iv = data.slice(aux, aux + 8);
-                const iv16 = new Uint8Array(16);
-                iv16.set(iv, 0);
+                const iv = data.subarray(aux, aux + 8);
                 if (auxSize === 8) {
-                    samples.push({ start: position, end: position + length, encryptedOffset: 0, iv: iv16 });
+                    samples.push({ start: position, end: position + length, encryptedOffset: 0, iv: iv });
                 } else {
                     if (auxSize < 10) throw new Error('不支持的加密样本格式');
                     const subs = ((data[aux + 8] & 255) << 8) | (data[aux + 9] & 255);
@@ -1133,7 +1151,7 @@ function prepare(data, key) {
                         const encSize = u32read(data, at + 2) | 0;
                         offset += clear;
                         if (offset + encSize > position + length) throw new Error('加密子样本越界');
-                        if (encSize > 0) samples.push({ start: offset, end: offset + encSize, encryptedOffset: encrypted, iv: iv16 });
+                        if (encSize > 0) samples.push({ start: offset, end: offset + encSize, encryptedOffset: encrypted, iv: iv });
                         encrypted += encSize;
                         offset += encSize;
                     }
@@ -1144,6 +1162,7 @@ function prepare(data, key) {
             }
         }
         if (sampleIndex !== n) throw new Error('视频样本不完整');
+        trackRanges.push([segStart, samples.length]);
 
         // moov 改写：encv/enca → frma 原始编码，sinf → free 清零体
         let at = stbl.body;
@@ -1154,7 +1173,9 @@ function prepare(data, key) {
             if (!frma || frma.body + 4 > frma.end) throw new Error('原始编码格式缺失');
             const original = data.slice(frma.body, frma.body + 4);
             let entryAt = sinf.start - 1;
-            while (entryAt >= stbl.body && 'encv' !== ascii4(data, entryAt) && 'enca' !== ascii4(data, entryAt)) {
+            while (entryAt >= stbl.body) {
+                if (data[entryAt] === 101 && data[entryAt + 1] === 110 && data[entryAt + 2] === 99
+                    && (data[entryAt + 3] === 118 || data[entryAt + 3] === 97)) break;
                 entryAt--;
             }
             if (entryAt < stbl.body) throw new Error('encv 缺失');
@@ -1166,7 +1187,31 @@ function prepare(data, key) {
     }
     if (!samples.length) throw new Error('视频加密索引不可用');
 
-    samples.sort(function (a, b) { return a.start - b.start; });
+    let rangesOk = trackRanges.length > 0;
+    for (let t = 0; t < trackRanges.length && rangesOk; t++) {
+        const r0 = trackRanges[t][0], r1 = trackRanges[t][1];
+        for (let i = r0 + 1; i < r1; i++) {
+            if (samples[i].start < samples[i - 1].start) { rangesOk = false; break; }
+        }
+    }
+    if (rangesOk && trackRanges.length > 1) {
+        const merged = new Array(samples.length);
+        const posIdx = trackRanges.map(function (r) { return r[0]; });
+        for (let out = 0; out < merged.length; out++) {
+            let best = -1, bestStart = 0;
+            for (let t = 0; t < trackRanges.length; t++) {
+                if (posIdx[t] < trackRanges[t][1]) {
+                    const st = samples[posIdx[t]].start;
+                    if (best < 0 || st < bestStart) { best = t; bestStart = st; }
+                }
+            }
+            merged[out] = samples[posIdx[best]];
+            posIdx[best]++;
+        }
+        samples = merged;
+    } else if (!rangesOk) {
+        samples.sort(function (a, b) { return a.start - b.start; });
+    }
     for (let i = 1; i < samples.length; i++) {
         if (samples[i].start < samples[i - 1].end) throw new Error('视频样本重叠');
     }

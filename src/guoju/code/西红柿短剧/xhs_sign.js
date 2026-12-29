@@ -43,22 +43,74 @@ const B64I = (() => {
     return t;
 })();
 
+// 双字符查表（4096 项，模块加载一次性构建）：减少 4 段字符串逐段相加产生的海量临时串
+const B64PAIR = (() => {
+    const p = new Array(4096);
+    for (let i = 0; i < 64; i++) {
+        for (let j = 0; j < 64; j++) p[i * 64 + j] = B64T[i] + B64T[j];
+    }
+    return p;
+})();
+const B64CODE = (() => {
+    const u = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) u[i] = B64T.charCodeAt(i);
+    return u;
+})();
+const B64_CC_BUF = new Array(8192);
+
 export function bytesToB64(b) {
-    // QuickJS 无 V8 ConsString 优化：对长字符串反复 += 是 O(n²) 全串拷贝（1MB 编码实测十几秒），
-    // 分块（每块 1024 个 4 字符短串，块内先 join）后外层一次 join，退化为 O(n) 原生内存拷贝。
     const len = b.length;
     if (len === 0) return '';
-    const blocks = [];
-    let chunk = [];
-    for (let i = 0; i < len; i += 3) {
-        const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
-        chunk.push(B64T[(n >> 18) & 63] + B64T[(n >> 12) & 63]
-            + (i + 1 < len ? B64T[(n >> 6) & 63] : '=')
-            + (i + 2 < len ? B64T[n & 63] : '='));
-        if (chunk.length === 1024) { blocks.push(chunk.join('')); chunk = []; }
+    // 短输入（如 16B counter）：零 TypedArray 分配短串路径
+    if (len <= 48) {
+        let s = '';
+        let i = 0;
+        for (; i + 3 <= len; i += 3) {
+            const n = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+            s += B64PAIR[n >>> 12] + B64PAIR[n & 4095];
+        }
+        if (i < len) {
+            if (i + 1 < len) {
+                const n = (b[i] << 16) | (b[i + 1] << 8);
+                s += B64PAIR[n >>> 12] + B64T[(n >>> 6) & 63] + '=';
+            } else {
+                s += B64PAIR[b[i] << 4] + '==';
+            }
+        }
+        return s;
     }
-    if (chunk.length) blocks.push(chunk.join(''));
-    return blocks.length === 1 ? blocks[0] : blocks.join('');
+    // 大输入：写入复用 charCode 缓冲再分块 String.fromCharCode（8192 code/次，零中间子串分配）
+    const parts = [];
+    let pos = 0;
+    const cc = B64_CC_BUF;
+    const flush = () => {
+        if (pos > 0) {
+            parts.push(String.fromCharCode.apply(null, pos === cc.length ? cc : cc.slice(0, pos)));
+            pos = 0;
+        }
+    };
+    const lim = len - (len % 3);
+    for (let i = 0; i < lim; i += 3) {
+        const n = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+        cc[pos] = B64CODE[n >>> 18];
+        cc[pos + 1] = B64CODE[(n >>> 12) & 63];
+        cc[pos + 2] = B64CODE[(n >>> 6) & 63];
+        cc[pos + 3] = B64CODE[n & 63];
+        pos += 4;
+        if (pos === cc.length) flush();
+    }
+    const rem = len - lim;
+    if (rem !== 0) {
+        const b0 = b[lim], b1 = rem === 2 ? b[lim + 1] : 0;
+        const n = (b0 << 16) | (b1 << 8);
+        cc[pos] = B64CODE[n >>> 18];
+        cc[pos + 1] = B64CODE[(n >>> 12) & 63];
+        cc[pos + 2] = rem === 2 ? B64CODE[(n >>> 6) & 63] : 61;
+        cc[pos + 3] = 61;
+        pos += 4;
+    }
+    flush();
+    return parts.length === 1 ? parts[0] : parts.join('');
 }
 
 /** b64 解码（URL-safe 兼容；带/不带 padding 均按剥离后余数处理——青果实测教训）。 */
