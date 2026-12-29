@@ -431,13 +431,22 @@ function playbackValuesV5Preload(dev, cdid) {
     };
 }
 
+/** 蓝图 MobilePlayback.currentAppQuery：version_code=74732 / version_name=7.4.7.32。 */
+function playbackValuesV5Current(dev, cdid) {
+    const vals = playbackValuesV5Preload(dev, cdid);
+    vals.version_code = '74732';
+    vals.version_name = '7.4.7.32';
+    vals.update_version_code = '74732';
+    vals.manifest_version_code = '74732';
+    return vals;
+}
+
 /** v5 票据抖动（branchOfV5 命中即用）：offset 限制在同秒内（ticket/1000 恒等于 ts，
  *  否则 medusaV5 按头里的 khronos 重算分支会漂移：实测 12≠15 触发 hashF13v5 抛错）。
  *  返回 {query, ticket, ts}。 */
 function v5Jitter(values, body, ts) {
     const now = nowMs();
-    const maxOffset = (ts + 1) * 1000 - now - 1;
-    for (let offset = 0; offset <= maxOffset; offset++) {
+    for (let offset = 0; offset <= 1023; offset++) {
         const ticket = now + offset;
         const vals = {};
         for (const k in values) vals[k] = values[k];
@@ -445,7 +454,7 @@ function v5Jitter(values, body, ts) {
         const q = encQuery(vals);
         if (branchOfV5(q, body, ts) === 0) return { query: q, ticket: ticket, ts: ts };
     }
-    throw new Error('v5 签名分支抖动失败（同秒内 ' + (maxOffset + 1) + ' 次）');
+    throw new Error('v5 签名分支抖动失败（1024 次未命中）');
 }
 
 /** 旧 Argus/搜索票据抖动（branch0 命中即用，同秒约束同 v5）。 */
@@ -510,11 +519,18 @@ function playbackHeadersArgus(query, body, ticket, ts, deviceId) {
 /** v5 单集形态 current：POST /novel/player/video_model/v1/，body={video_id,biz_param} gzip。 */
 async function videoModelCurrentV5(vid) {
     const dev = await appDevice(false);
-    const values = playbackValuesV5Preload(dev, playerCdid);
-    const payload = '{"video_id":"' + vid + '","biz_param":{"detail_page_version":0,'
-        + '"device_level":2,"disable_digg_stat":false,"disable_video_relate_book":false,'
-        + '"need_all_video_definition":true,"need_mp4_align":false,'
-        + '"use_os_player":false,"use_server_dns":false,"video_platform":1024}}';
+    const values = playbackValuesV5Current(dev, playerCdid);
+    const payload = JSON.stringify({
+        video_id: vid,
+        video_id_type: 0,
+        device_level: 4,
+        need_all_video_definition: true,
+        need_mp4_align: false,
+        use_os_player: false,
+        video_platform: 1024,
+        source: 4,
+        from_video_id: '',
+    });
     const body = gzipStore(utf8ToBytes(payload));
     const ts = Math.floor(nowMs() / 1000);
     const jit = v5Jitter(values, body, ts);
@@ -532,21 +548,20 @@ async function videoModelCurrentV5(vid) {
     if (String(code) !== '0') { log('current-v5 code=' + code); return null; }
     const data = root.data;
     if (!data) return null;
-    // 蓝本校验：返回的剧集标识与请求不符直接判失败（防串集）
     const explicitId = String(data.video_id == null ? '' : data.video_id);
     if (explicitId && explicitId !== vid) {
         log('current-v5 剧集标识不符 vid=' + vid + ' resp=' + explicitId);
         return null;
     }
-    let rows = data.video_model_data || data;
     let raw = data.video_model;
-    if (raw == null && rows) {
-        const row = rows[vid];
+    if (raw == null) {
+        const rows = data.video_model_data || data;
+        const row = rows ? rows[vid] : null;
         if (row) raw = row.video_model;
     }
     if (raw == null) return null;
     const model = typeof raw === 'string' ? safeParse(raw) : raw;
-    if (!model || !model.video_list || !model.video_list.length) return null;
+    if (!model || ((!model.video_list || !model.video_list.length) && !model.fallback_api)) return null;
     return { video_model: model };
 }
 

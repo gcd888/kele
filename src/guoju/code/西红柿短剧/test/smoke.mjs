@@ -55,6 +55,41 @@ console.log = (...a) => origLog('  ', ...a);
 // ---------- 加载 Spider（可传产物目录做二次 live 验证：node test/smoke.mjs <distDir>） ----------
 
 const distDir = process.argv[2] || '';
+// ---------- 0. 蓝图 v5 签名金标（静态字节级回归） ----------
+
+const signMod = await import(pathToFileURL(join(HERE, '..', 'xhs_sign.js')).href);
+{
+    const golden = JSON.parse((await import('node:fs')).readFileSync(join(HERE, 'v5_golden.json'), 'utf8'));
+    let carrierPass = 0;
+    for (const row of golden.carrier) {
+        const a = new signMod.AesV3V5(signMod.hexToBytes(row.key), row.ts);
+        if (signMod.bytesToHex(a.encrypt(signMod.hexToBytes(row.source), signMod.hexToBytes(row.iv))) === row.encrypted) carrierPass++;
+    }
+    check('v5 carrier 金标', carrierPass === golden.carrier.length, carrierPass + '/' + golden.carrier.length);
+    let f13Pass = 0;
+    for (const row of golden.f13) {
+        const out = signMod.hashF13v5(signMod.hexToBytes(row.query), signMod.hexToBytes(row.body), row.ts);
+        if (signMod.bytesToHex(out.slice(0, 16)) === row.digest) f13Pass++;
+    }
+    check('v5 f13 金标', f13Pass === golden.f13.length, f13Pass + '/' + golden.f13.length);
+    signMod.setClock(() => 1800000000000);
+    signMod.setRandSource(() => 0.5);
+    signMod.setV5ProcessIdentity('synthetic', 1800000000000);
+    const env = golden.envelope;
+    const who = {};
+    for (const k of env.queryOrder) who[k] = env.identity[k];
+    const bodyG = new Uint8Array(Buffer.from(env.body, 'base64'));
+    const valsG = Object.assign({}, who, { _rticket: '1800000000003' });
+    const qsG = env.queryOrder.map((k) => k + '=' + valsG[k]).join('&') + '&_rticket=1800000000003';
+    const urlG = 'https://example.test/model?' + qsG;
+    const medG = signMod.medusaV5(urlG, bodyG, 1800000000, valsG);
+    const helG = signMod.heliosV5(1800000000);
+    signMod.setClock(Date.now);
+    signMod.setRandSource(Math.random);
+    signMod.setV5ProcessIdentity(null, 0);
+    check('v5 medusa/helios 金标', medG === env.headers['x-medusa'] && helG === env.headers['x-helios']);
+}
+
 const mainPath = distDir
     ? join(distDir, 'xihongshiduanju.js')
     : join(HERE, '..', 'xihongshiduanju.js');
@@ -138,5 +173,5 @@ origLog('弹幕样例:', dmText.substring(dmText.indexOf('<d p='), dmText.indexO
 
 origLog('\n===== req 日志（最近 20 条） =====');
 for (const l of reqLog.slice(-20)) origLog('  ', l);
-origLog(`\nsmoke: ${8 - failed}/8 核心检查通过${failed ? `，${failed} 项失败` : '，全部通过'}`);
+origLog(`\nsmoke: ${failed ? `${failed} 项失败` : '全部通过（含金标 + 全链路 live）'}`);
 process.exit(failed ? 1 : 0);

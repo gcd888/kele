@@ -49,9 +49,47 @@ async function httpFetch(url, opts) {
 
 async function main() {
     const live = process.argv.includes('live');
-    const mod = await import(pathToFileURL(path.join(ROOT, 'qingguoduanju.js')).href);
+    const distArg = process.argv.find((a) => a.startsWith('--dir='));
+    const testRoot = distArg ? distArg.slice(6) : ROOT;
+    const mod = await import(pathToFileURL(path.join(testRoot, 'qingguoduanju.js')).href);
     const spider = mod.default;
     console.log('[smoke] module loaded ok');
+
+    // 静态：蓝图 v5 签名金标（AesV3 v5 载体 / hashF13v5 / medusaV5 / heliosV5 字节级比对）
+    const sign = await import(pathToFileURL(path.join(testRoot, 'qg_sign.js')).href);
+    const golden = JSON.parse(fs.readFileSync(path.join(HERE, 'v5_golden.json'), 'utf8'));
+    let carrierPass = 0;
+    for (const row of golden.carrier) {
+        const a = new sign.AesV3(sign.hexToBytes(row.key), row.ts, true);
+        if (sign.bytesToHex(a.encrypt(sign.hexToBytes(row.source), sign.hexToBytes(row.iv))) === row.encrypted) carrierPass++;
+    }
+    if (carrierPass !== golden.carrier.length) throw new Error('v5 carrier 金标失败 ' + carrierPass + '/' + golden.carrier.length);
+    let f13Pass = 0;
+    for (const row of golden.f13) {
+        const out = sign.hashF13v5(sign.hexToBytes(row.query), sign.hexToBytes(row.body), row.ts);
+        if (sign.bytesToHex(out.slice(0, 16)) === row.digest) f13Pass++;
+    }
+    if (f13Pass !== golden.f13.length) throw new Error('v5 f13 金标失败 ' + f13Pass + '/' + golden.f13.length);
+    sign.setClock(() => 1800000000000);
+    sign.setRandSource(() => 0.5);
+    sign.setV5ProcessIdentity('synthetic', 1800000000000);
+    const env = golden.envelope;
+    const who = {};
+    for (const k of env.queryOrder) who[k] = env.identity[k];
+    const bodyG = new Uint8Array(Buffer.from(env.body, 'base64'));
+    const tsG = 1800000000;
+    const valsG = Object.assign({}, who, { _rticket: '1800000000003' });
+    const qsG = env.queryOrder.map((k) => k + '=' + valsG[k]).join('&') + '&_rticket=1800000000003';
+    const urlG = 'https://example.test/model?' + qsG;
+    const medG = sign.medusaV5(urlG, bodyG, tsG, valsG);
+    const helG = sign.heliosV5(tsG);
+    sign.setClock(Date.now);
+    sign.setRandSource(Math.random);
+    sign.setV5ProcessIdentity(null, 0);
+    if (medG !== env.headers['x-medusa'] || helG !== env.headers['x-helios']) {
+        throw new Error('v5 medusa/helios 金标不一致');
+    }
+    console.log('[smoke] v5 golden vectors OK (carrier=' + carrierPass + ', f13=' + f13Pass + ', medusa/helios exact)');
 
     // 静态：home() 同步入口
     const home = spider.home(true);

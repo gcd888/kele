@@ -36,6 +36,7 @@ const SEARCH_API = 'https://api5-normal-lf.fqnovel.com/reading/bookapi/search/ta
 const DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/';
 const STREAM_API = 'https://api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/';
 const REG_API = 'https://log.snssdk.com/service/2/device_register/';
+const PLAY_REG_URL = 'https://log5-applog-lf.fqnovel.com/service/2/device_register/';
 const V5_CURRENT_URL = 'https://reading.snssdk.com/novel/player/video_model/v1/';
 const V5_DIRECTORY_URL = 'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/directory/all_items/v/';
 const V5_PRELOAD_URL = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
@@ -67,6 +68,7 @@ const DM_THROTTLE_MS = 300;
 
 /** local 持久化 key（Java SharedPreferences "xhs_duanju"）。 */
 const LKEY_DEVICE = 'xhs_duanju_device_v1';
+const LKEY_PLAY_DEVICE = 'xhs_play_device_8662_v1';
 
 // ============================ 宿主工具 ============================
 
@@ -320,25 +322,124 @@ async function appDevice() {
     return p;
 }
 
+// ============================ 播放设备注册（novelread 8662，蓝图 DeviceRegister/MobilePlayback 口径） ============================
+// 说明：搜索/详情保留原 aid=1967 身份；播放取流、目录与 video_model 均按蓝图使用 aid=8662 注册设备。
+
+let playDeviceProfile = null;
+
+function playRegisterPayload(now) {
+    const uuid = uuid4();
+    const openudid = uuid.replace(/-/g, '').substring(0, 16);
+    const mac = '0' + Math.floor(rnd() * 10) + ':' + Math.floor(rnd() * 10) + ':' + Math.floor(rnd() * 10)
+        + ':0:0:0';
+    const header = '{'
+        + '"display_name":"GTNEO6",'
+        + '"update_version_code":"71332",'
+        + '"manifest_version_code":"71332",'
+        + '"app_version_minor":"",'
+        + '"cpu_abi":"arm64-v8a",'
+        + '"version_code":"71332",'
+        + '"os":"android",'
+        + '"channel":"update_64",'
+        + '"device_type":"25053RT47C",'
+        + '"os_version":"16",'
+        + '"os_api":"36",'
+        + '"version_name":"7.1.3.32",'
+        + '"device_model":"25053RT47C",'
+        + '"resolution":"1280*2772",'
+        + '"dpi":520,'
+        + '"device_brand":"Redmi",'
+        + '"language":"zh",'
+        + '"os_api_level":"36",'
+        + '"aid":"8662",'
+        + '"package":"com.phoenix.read",'
+        + '"app_name":"novelread",'
+        + '"app_version":"7.1.3.32",'
+        + '"is_android_pad":"0",'
+        + '"timezone":8,'
+        + '"access":"wifi",'
+        + '"openudid":"' + openudid + '",'
+        + '"clientudid":"' + uuid4() + '",'
+        + '"cdid":"' + uuid + '",'
+        + '"region":"CN",'
+        + '"tz_name":"Asia/Shanghai",'
+        + '"tz_offset":28800,'
+        + '"sim_region":"cn"'
+        + '}';
+    const json = '{"magic_tag":"ss_app_log","header":' + header + ',"_gen_time":' + now + '}';
+    return { body: ttEncrypt(gzipStore(utf8ToBytes(json))), cdid: uuid, openudid: openudid };
+}
+
+async function registerPlayDevice() {
+    const now = nowMs();
+    const pk = playRegisterPayload(now);
+    const q = 'tt_data=a&os_api=36&device_type=25053RT47C&ssmix=a&manifest_version_code=71332&dpi=520'
+        + '&version_name=7.1.3.32&ts=' + Math.floor(now / 1000) + '&cpu_support64=true&app_type=normal'
+        + '&ac=wifi&host_abi=arm64-v8a&update_version_code=71332&channel=update_64&_rticket=' + now
+        + '&device_platform=android&version_code=71332&cdid=' + pk.cdid + '&os=android&is_android_pad=0'
+        + '&openudid=' + pk.openudid + '&package=com.phoenix.read&resolution=1280*2772&os_version=16&language=zh'
+        + '&device_brand=Redmi&need_personal_recommend=1&aid=8662&minor_status=0&app_name=novelread';
+    const headers = {
+        'User-Agent': 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3;tt-ok/3.12.13.20)',
+        'Content-Type': 'application/octet-stream;tt-data=a',
+        'log-encode-type': 'gzip',
+        'x-ss-stub': md5HexUpper(pk.body),
+        'x-ss-req-ticket': String(now),
+        'sdk-version': '2',
+        'Accept-Encoding': 'identity',
+    };
+    const res = await req(PLAY_REG_URL + '?' + q, { method: 'post', headers: headers, bodyB64: bytesToB64(pk.body), timeout: 20000 });
+    const resp = res && res.content ? String(res.content) : '';
+    const json = safeParseBig(resp);
+    if (!json) throw new Error('playDevice 注册响应非 JSON len=' + resp.length);
+    const deviceId = String(json.device_id_str == null ? (json.device_id == null ? '' : json.device_id) : json.device_id_str);
+    const installId = String(json.install_id_str == null ? (json.install_id == null ? '' : json.install_id) : json.install_id_str);
+    if (!deviceId || deviceId === '0') throw new Error('playDevice 注册被拒 device_id=' + deviceId);
+    playDeviceProfile = { device_id: deviceId, install_id: installId, cdid: pk.cdid, openudid: pk.openudid };
+    try { localSet(LKEY_PLAY_DEVICE, JSON.stringify(playDeviceProfile)); } catch (e) { }
+    log('playDevice register done device_id=' + deviceId + ' install_id=' + installId);
+    return playDeviceProfile;
+}
+
+async function playDevice(forceRegister) {
+    if (playDeviceProfile && playDeviceProfile.device_id) return playDeviceProfile;
+    if (!forceRegister) {
+        try {
+            const saved = localGet(LKEY_PLAY_DEVICE);
+            if (saved) {
+                const p = JSON.parse(saved);
+                if (p && p.device_id && p.device_id !== '0') { playDeviceProfile = p; return p; }
+            }
+        } catch (e) { }
+    }
+    return await registerPlayDevice();
+}
+
+async function rotatePlayDevice() {
+    playDeviceProfile = null;
+    try { localDelete(LKEY_PLAY_DEVICE); } catch (e) { }
+    try { await registerPlayDevice(); } catch (e) { log('rotatePlayDevice 失败: ' + (e && e.message || e)); }
+}
+
 // ============================ 查询参数集（蓝图 1:1，键序即发送序） ============================
 
-/** v5 播放参数集（preloadModel/videoModelCurrent 1:1：novelapp 1967 7727526/7.72.75.26）。 */
+/** v5 播放参数集（对齐蓝图 preloadModel：novelread 8662 74532 / update_64 / 25053RT47C）。 */
 function playbackValuesV5(dev) {
     return {
-        'aid': '1967',
-        'app_name': 'novelapp',
-        'version_code': '7727526',
-        'version_name': '7.72.75.26',
-        'update_version_code': '7727526',
-        'manifest_version_code': '7727526',
+        'aid': '8662',
+        'app_name': 'novelread',
+        'version_code': '74532',
+        'version_name': '7.4.5.32',
+        'update_version_code': '74532',
+        'manifest_version_code': '74532',
         'os': 'android',
         'ssmix': 'a',
-        'channel': 'xiaomi_1967_64',
+        'channel': 'update_64',
         'device_platform': 'android',
-        'device_type': 'MI 12',
-        'device_brand': 'Xiaomi',
-        'os_version': '13',
-        'os_api': '29',
+        'device_type': '25053RT47C',
+        'device_brand': 'Redmi',
+        'os_version': '16',
+        'os_api': '36',
         'ac': 'wifi',
         'language': 'zh',
         'host_abi': 'arm64-v8a',
@@ -348,6 +449,15 @@ function playbackValuesV5(dev) {
     };
 }
 
+function playbackValuesV5Current(dev) {
+    const vals = playbackValuesV5(dev);
+    vals.version_code = '74732';
+    vals.version_name = '7.4.7.32';
+    vals.update_version_code = '74732';
+    vals.manifest_version_code = '74732';
+    return vals;
+}
+
 /**
  * v5 票据抖动（branchOfV5 命中即用）：offset 限制在同秒内（ticket/1000 恒等于 ts，
  * 否则 medusaV5 按头里的 khronos 重算分支会漂移：实测 12≠15 触发 hashF13v5 抛错）。
@@ -355,8 +465,7 @@ function playbackValuesV5(dev) {
  */
 function v5Jitter(values, body, ts) {
     const now = nowMs();
-    const maxOffset = (ts + 1) * 1000 - now - 1;
-    for (let offset = 0; offset <= maxOffset; offset++) {
+    for (let offset = 0; offset <= 1023; offset++) {
         const ticket = now + offset;
         const vals = {};
         for (const k in values) vals[k] = values[k];
@@ -364,7 +473,7 @@ function v5Jitter(values, body, ts) {
         const q = encQuery(vals);
         if (branchOfV5(q, body, ts) === 0) return { query: q, ticket: ticket, ts: ts };
     }
-    throw new Error('v5 签名分支抖动失败（同秒内 ' + (maxOffset + 1) + ' 次）');
+    throw new Error('v5 签名分支抖动失败（1024 次未命中）');
 }
 
 /**
@@ -556,7 +665,7 @@ async function detailAll(seriesId) {
 async function appDirectoryVids(seriesId) {
     const out = { vids: [], book: null };
     try {
-        const dev = await appDevice();
+        const dev = await playDevice(false);
         const values = {
             'aid': '8662',
             'app_name': 'novelread',
@@ -716,18 +825,25 @@ function pickStream(resp) {
 
 /** v5 单集形态 current（2026-11-28 官方当前客户端唯一实测可用形态，首选）。 */
 async function videoModelCurrentV5(vid) {
-    const dev = await appDevice();
-    const values = playbackValuesV5(dev);
-    const payload = '{"video_id":"' + vid + '","biz_param":{"detail_page_version":0,'
-        + '"device_level":2,"disable_digg_stat":false,"disable_video_relate_book":false,'
-        + '"need_all_video_definition":true,"need_mp4_align":false,'
-        + '"use_os_player":false,"use_server_dns":false,"video_platform":1024}}';
+    const dev = await playDevice(false);
+    const values = playbackValuesV5Current(dev);
+    const payload = JSON.stringify({
+        video_id: vid,
+        video_id_type: 0,
+        device_level: 4,
+        need_all_video_definition: true,
+        need_mp4_align: false,
+        use_os_player: false,
+        video_platform: 1024,
+        source: 4,
+        from_video_id: '',
+    });
     const body = gzipStore(utf8ToBytes(payload));
     const ts = Math.floor(nowMs() / 1000);
     const jit = v5Jitter(values, body, ts);
     const url = V5_CURRENT_URL + '?' + jit.query;
     const headers = playbackHeadersV5(url, body, jit.ts, values);
-    headers['User-Agent'] = V5_UA;
+    headers['User-Agent'] = 'okhttp/4.12.0';
     headers['Accept'] = 'application/json';
     headers['Content-Encoding'] = 'gzip';
     const respText = (await text(url, 'POST', body, headers)).trim();
@@ -736,30 +852,29 @@ async function videoModelCurrentV5(vid) {
     const root = safeParseBig(respText);
     if (!root) return null;
     const code = root.code == null ? (root.Code == null ? -1 : root.Code) : root.code;
-    if (Number(code) !== 0) { log('current-v5 code=' + code); return null; }
+    if (String(code) !== '0') { log('current-v5 code=' + code); return null; }
     const data = root.data;
     if (!data) return null;
-    // 蓝本校验：返回的剧集标识与请求不符直接判失败（防串集）
     const explicitId = String(data.video_id == null ? '' : data.video_id);
     if (explicitId && explicitId !== vid) {
         log('current-v5 剧集标识不符 vid=' + vid + ' resp=' + explicitId);
         return null;
     }
-    // 两种响应形态都出现过：data[vid].video_model（批量）与 data.video_model（单集，官方当前）
     let raw = data.video_model;
     if (raw == null) {
-        const row = data[vid];
+        const rows = data.video_model_data || data;
+        const row = rows ? rows[vid] : null;
         if (row) raw = row.video_model;
     }
     if (raw == null) return null;
-    const normalized = typeof raw === 'object' ? JSON.stringify(raw) : String(raw);
-    // pickStream 兼容两种外层结构，统一回单集包
-    return JSON.stringify({ code: 0, data: { video_model: normalized } });
+    const model = typeof raw === 'string' ? safeParseBig(raw) : raw;
+    if (!model || !model.video_list || !model.video_list.length) return null;
+    return JSON.stringify({ code: 0, data: { video_model: model } });
 }
 
 /** v5 preload 播放模型（2026-11-24 形态，兜底）。 */
 async function preloadModelV5(vid) {
-    const dev = await appDevice();
+    const dev = await playDevice(false);
     const values = playbackValuesV5(dev);
     const payload = '{"biz_param":{"detail_page_version":0,"device_level":2,'
         + '"disable_digg_stat":false,"disable_video_relate_book":false,'
@@ -771,17 +886,20 @@ async function preloadModelV5(vid) {
     const jit = v5Jitter(values, body, ts);
     const url = V5_PRELOAD_URL + '?' + jit.query;
     const headers = playbackHeadersV5(url, body, jit.ts, values);
-    headers['User-Agent'] = V5_UA;
+    headers['User-Agent'] = 'okhttp/4.12.0';
     headers['Accept'] = 'application/json';
     headers['Content-Encoding'] = 'gzip';
     const respText = (await text(url, 'POST', body, headers)).trim();
     log('preload-v5 respLen=' + respText.length);
     if (!respText) return null;
     const root = safeParseBig(respText);
-    if (!root) return null;
-    const code = root.code == null ? (root.Code == null ? '-1' : root.Code) : root.code;
-    if (String(code) !== '0') return null;
-    return respText;
+    if (!root || String(root.code) !== '0' || !root.data) return null;
+    const rows = root.data.video_model_data || root.data['1004'] || root.data;
+    const row = rows[vid];
+    if (!row || row.video_model == null) return null;
+    const model = typeof row.video_model === 'string' ? safeParseBig(row.video_model) : row.video_model;
+    if (!model || !model.video_list || !model.video_list.length) return null;
+    return JSON.stringify({ code: 0, data: { video_model: model } });
 }
 
 /** 旧 551 Argus 签名 POST video_model/v1（遗留兜底形态）。 */
@@ -855,8 +973,8 @@ async function stream(vid) {
                     // 仅空响应（不抛异常）判设备软拒：重注册匿名设备自愈一次；
                     // 签名/网络异常不触发（会白白烧一次注册）
                     rotated = true;
-                    log(shape + ' attempt#' + attempt + ' 空响应（设备软拒特征）→ 重注册设备');
-                    await rotateDevice();
+                    log(shape + ' attempt#' + attempt + ' 空响应（设备软拒特征）→ 重注册播放设备');
+                    await rotatePlayDevice();
                 }
             }
             if (resp) usedShape = shape;

@@ -647,7 +647,7 @@ export function pbFieldSint(idx, value) {
     pbVarint(out, idx << 3);
     const v = BigInt(value);
     const z = v < 0n ? (-v) * 2n - 1n : v * 2n;
-    let n = BigInt.asUintN(32, z);
+    let n = BigInt.asUintN(64, z);
     while (n >= 128n) {
         out.push(Number(n & 127n) | 128);
         n >>= 7n;
@@ -667,6 +667,15 @@ export function pbFieldBytes(idx, body) {
 export function pbFieldStr(idx, value) {
     if (value == null || value === '') return new Uint8Array(0);
     return pbFieldBytes(idx, utf8ToBytes(String(value)));
+}
+
+export function pbFieldFloat(idx, value) {
+    const f = new Float32Array(1);
+    f[0] = value;
+    const bits = new Int32Array(f.buffer)[0] | 0;
+    const out = [];
+    pbVarint(out, (idx << 3) | 5);
+    return concatBytes(new Uint8Array(out), le32(bits));
 }
 
 /** PB 类口径（argus551 专用）：utf8/bytes 恒写入——空串/空字节也产出 tag+0 长度字段。 */
@@ -1006,7 +1015,7 @@ export function helios(ts, license, aid) {
 }
 
 export function heliosV5(ts, aid) {
-    return helios(ts, '646637794', aid || '1967');
+    return helios(ts, '646637794', '8662');
 }
 
 // ============================ xmxor（medusa 明文前置变换；Java xmxor 1:1） ============================
@@ -1218,7 +1227,7 @@ export class AesV3V5 {
 
 export const V5_MAGIC = hexToBytes('2d4b4fca49750d433fb5ae2c226dcc56');
 export const V5_LICENSE = '646637794';
-export const V5_FIELD21 = 312;
+export const V5_FIELD21 = 369;
 export const V5_SIGN_KEY = hexToBytes(
     'b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d');
 
@@ -1250,31 +1259,48 @@ const MEDUSA_CMR_V5_JSON = '{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,'
 export function medusaV5(url, body, ts, who) {
     v5ProcessIdentity();
     const queryStr = url.substring(url.indexOf('?') + 1);
-    const querySm3 = sm3(queryStr);
-    const bodyMd5 = body && body.length ? md5Bytes(body) : ZERO16;
+    const querySm3 = sm3(utf8ToBytes(queryStr));
+    const bodyMd5 = body && body.length ? md5Bytes(body) : new Uint8Array(16);
     const f13 = hashF13v5(querySm3, bodyMd5, ts);
     const flags = new Uint8Array(8);
     const version = who.version_name || '';
-    const aid = who.aid ? String(who.aid) : '8662';
+    const brand = who.device_brand || 'HONOR';
+    const type = who.device_type || '';
+    // 2026-12-24 起对齐蓝图 Signer.medusaV5：f21=369，计数块 305/4/694367/1621072674，
+    // 设备令牌 f5/f16（'A' + 24 字符 nonce），36 字段 deviceInfo 与完整 env 信封，aid 恒为 8662。
+    const nonceToken = (V5_PROCESS_NONCE.length === 25 && V5_PROCESS_NONCE.charAt(0) === 'A')
+        ? V5_PROCESS_NONCE
+        : 'A' + (V5_PROCESS_NONCE + 'AAAAAAAAAAAAAAAAAAAAAAAA').slice(0, 24);
+    const envLaunch = Math.trunc(rnd() * 21) + 100;
+    const envPid = Math.trunc(rnd() * 2000) + 10001;
     const deviceInfo = protoBytes(
-        pbFieldSint(1, 1), pbFieldSint(2, 2), pbFieldStr(3, aid),
-        pbFieldStr(4, who.device_id || ''), pbFieldStr(5, V5_PROCESS_NONCE),
-        pbFieldStr(6, '!noperm!'), pbFieldStr(12, 'Asia/Shanghai,8'),
-        pbFieldStr(13, 'zh_CN'), pbFieldStr(22, who.os_version || ''),
-        pbFieldSint(25, V5_PROCESS_STARTED), pbFieldStr(30, who.device_type || ''),
-        pbFieldStr(31, 'HONOR'), pbFieldStr(32, who.device_type || ''),
-        pbFieldStr(34, 'HONOR'));
+        pbFieldSint(1, 1), pbFieldSint(2, 2), pbFieldStr(3, '8662'),
+        pbFieldStr(4, who.device_id || ''), pbFieldStr(5, nonceToken),
+        pbFieldStr(6, '!noperm!'),
+        pbFieldSint(7, -888888), pbFieldSint(8, -888888), pbFieldSint(9, 3), pbFieldSint(10, -888888),
+        pbFieldStr(11, '!notset!'), pbFieldStr(12, 'Asia/Shanghai,8'), pbFieldStr(13, 'zh_CN'), pbFieldSint(14, 4),
+        pbFieldFloat(16, 0), pbFieldFloat(17, 0), pbFieldFloat(18, 0),
+        pbFieldFloat(19, 0), pbFieldFloat(20, 0), pbFieldFloat(21, 0),
+        pbFieldStr(22, who.os_version || ''), pbFieldSint(23, 41), pbFieldSint(24, 36),
+        pbFieldSint(25, V5_PROCESS_STARTED), pbFieldSint(26, V5_PROCESS_STARTED),
+        pbFieldSint(27, V5_PROCESS_STARTED), pbFieldSint(28, nowMs()),
+        pbFieldSint(29, -1), pbFieldStr(30, type), pbFieldStr(31, brand), pbFieldStr(32, type), pbFieldStr(33, type),
+        pbFieldStr(34, brand), pbFieldStr(35, brand), pbFieldStr(36, brand), pbFieldSint(38, 31));
     const env = protoBytes(
-        pbFieldStr(6, 'v04.10.03.04-bugfix'), pbFieldStr(8, who.channel || ''),
-        pbFieldBytes(12, deviceInfo), pbFieldStr(14, version));
-    const nested = protoBytes(pbFieldSint(1, 1), pbFieldSint(2, 1),
-        pbFieldSint(3, 1), pbFieldSint(5, 1));
+        pbFieldSint(1, envLaunch), pbFieldSint(2, 247235599), pbFieldSint(3, 247235596),
+        pbFieldSint(5, 7), pbFieldStr(6, 'v04.10.03.04-bugfix'), pbFieldSint(7, envPid),
+        pbFieldStr(8, who.channel || ''),
+        pbFieldBytes(12, deviceInfo),
+        pbFieldBytes(13, protoBytes(pbFieldSint(1, ts), pbFieldSint(2, -2), pbFieldSint(4, 200))),
+        pbFieldStr(14, version));
+    const nested = protoBytes(pbFieldSint(1, 305), pbFieldSint(2, 4),
+        pbFieldSint(3, 694367), pbFieldSint(5, 1621072674));
     const messageRand = Math.trunc(rnd() * 4294967296.0) >>> 0;
     const message = protoBytes(
         pbFieldBytes(1, V5_MAGIC),
         pbFieldSint(2, 5),
         pbFieldSint(3, messageRand),
-        pbFieldStr(4, aid),
+        pbFieldStr(4, '8662'),
         pbFieldStr(5, who.device_id || ''),
         pbFieldStr(6, V5_LICENSE),
         pbFieldStr(7, version),
@@ -1285,6 +1311,7 @@ export function medusaV5(url, body, ts, who) {
         pbFieldBytes(13, f13),
         pbFieldBytes(14, querySm3.slice(0, 6)),
         pbFieldBytes(15, nested),
+        pbFieldStr(16, nonceToken),
         pbFieldSint(17, ts),
         pbFieldStr(20, 'none'),
         pbFieldSint(21, V5_FIELD21),

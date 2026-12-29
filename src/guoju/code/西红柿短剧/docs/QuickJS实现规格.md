@@ -178,3 +178,29 @@ V5_PROCESS_NONCE=b64url(randomBytes(18)) 去'='  V5_PROCESS_STARTED=进程启动
 - 取流前 prepare 预热+首窗预取（demo 在 proxy 首次请求时才做，真机会超 45s 预算）。
 - `_cencDecrypt` 宿主加速 + 纯 JS 兜底（demo 纯 Java 无此问题）。
 - 目录兜底额外提取 book_info 补元数据（demo 只取 item_id，目录响应自带书名/封面，纯增强）。
+
+
+---
+
+## 附：2026-12-29 取流接口源修复记录（对齐蓝图 hongguoTV-tsukiyo）
+
+**现象**：搜索/分类/详情（`video_detail`）与弹幕正常，`play` 取流全部形态返回 HTTP 200 空体。
+
+**根因与修复**（对照蓝图 `kotlin-tv` `Signer.kt` / `MobilePlayback.kt` / `DeviceRegister.kt` 及金标 `signing-v5-*`）：
+
+1. **`xhs_sign.js` 三处签名缺陷**：
+   - `medusaV5` 旧信封：`field21` 312→369、计数块 `305/4/694367/1621072674`、补 `deviceToken`（f5/f16）、36 字段
+     `deviceInfo` 与完整 `env` 信封，`aid` 固定 `8662`。
+   - `pbFieldSint` 原先 `BigInt.asUintN(32, z)` 截断为 32 位，会把 `f25` 进程启动毫秒时间戳（约 1.8e12）和
+     `f3` 高半区随机数截坏；改为 64 位 `BigInt.asUintN(64, z)`（该函数仅 `medusaV5` 使用，不影响 `argus551`）。
+   - 补 `pbFieldFloat`（wire type 5 定长 32 位小端），`heliosV5` 的 `aid` 固定 `8662`。
+2. **播放身份与搜索身份分离**：搜索（`aid=1967` `appSearchPage`）与详情（`video_detail`）保留原身份不动；
+   取流、`directory` 与 `video_model` 改用独立 `aid=8662` 播放设备（`novelread` / `update_64` / `25053RT47C` /
+   `7.1.3.32`（71332），`ttEncrypt` 提交到 `log5-applog-lf.fqnovel.com/service/2/device_register/`，
+   `Content-Type: application/octet-stream;tt-data=a` + `log-encode-type: gzip` + `x-ss-stub`）。
+   独立持久化键 `xhs_play_device_8662_v1`、独立软拒轮换 `rotatePlayDevice()`（`stream` 空响应软拒改轮此设备）。
+3. **抖动与形态**：`v5Jitter` 改为蓝图 `0..1023` + 固定 `ts`（12.3 节「同秒约束」过时作废）。
+   `current-v5` 用 `74732/7.4.7.32` + 扁平 body，`preload-v5` 用 `74532/7.4.5.32` + `mixed_video_id_map` body；
+   两者统一解析出 `model` 后包装为 `JSON.stringify({ code: 0, data: { video_model: model } })` 供 `pickStream`
+   消费（原 `preloadModelV5` 直接返回原始串会因 `pickStream` 找不到 `data.video_model` 而判失败）。UA `okhttp/4.12.0`。
+4. **验证**：蓝图金标全过，`test/smoke.mjs`（金标 + home/search/detail/play/proxy 双窗 206 解密/弹幕）全通过。

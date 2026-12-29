@@ -992,7 +992,7 @@ const V5_SBOX_HEX =
 
 export const V5_MAGIC = hexToBytes('2d4b4fca49750d433fb5ae2c226dcc56');
 export const V5_LICENSE = '646637794';
-export const V5_FIELD21 = 312;
+export const V5_FIELD21 = 369;
 export const V5_SIGN_KEY = hexToBytes(
     'b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d');
 
@@ -1342,6 +1342,11 @@ function v5ProcessIdentity() {
     }
 }
 
+export function setV5ProcessIdentity(nonce, started) {
+    V5_PROCESS_NONCE = nonce;
+    V5_PROCESS_STARTED = started;
+}
+
 const MEDUSA_CMR_V5_JSON = '{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,'
     + '"kd":0,"dyn":"","do":1,"tk":true}';
 
@@ -1352,42 +1357,60 @@ const MEDUSA_CMR_V5_JSON = '{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,'
 export function medusaV5(url, body, ts, who) {
     v5ProcessIdentity();
     const queryStr = url.substring(url.indexOf('?') + 1);
-    const querySm3 = sm3(queryStr);
-    const bodyMd5 = body && body.length ? md5Bytes(body) : ZERO16;
+    const querySm3 = sm3(utf8ToBytes(queryStr));
+    const bodyMd5 = body && body.length ? md5Bytes(body) : new Uint8Array(16);
     const f13 = hashF13v5(querySm3, bodyMd5, ts);
     const flags = new Uint8Array(8);
     const version = who.version_name || '';
-    const aid = who.aid || '8662';
+    const brand = who.device_brand || 'HONOR';
+    const type = who.device_type || '';
+    // 2026-12-24 起对齐蓝图 Signer.medusaV5：f21=369，计数块 305/4/694367/1621072674，
+    // 设备令牌 f5/f16（'A' + 24 字符 nonce），36 字段 deviceInfo 与完整 env 信封，aid 恒为 8662。
+    const nonceToken = (V5_PROCESS_NONCE.length === 25 && V5_PROCESS_NONCE.charAt(0) === 'A')
+        ? V5_PROCESS_NONCE
+        : 'A' + (V5_PROCESS_NONCE + 'AAAAAAAAAAAAAAAAAAAAAAAA').slice(0, 24);
+    const envLaunch = Math.trunc(rnd() * 21) + 100;
+    const envPid = Math.trunc(rnd() * 2000) + 10001;
     const deviceInfo = protoBytes(
-        pbFieldSint(1, 1), pbFieldSint(2, 2), pbFieldStr(3, aid),
-        pbFieldStr(4, who.device_id || ''), pbFieldStr(5, V5_PROCESS_NONCE),
-        pbFieldStr(6, '!noperm!'), pbFieldStr(12, 'Asia/Shanghai,8'),
-        pbFieldStr(13, 'zh_CN'), pbFieldStr(22, who.os_version || ''),
-        pbFieldSint(25, V5_PROCESS_STARTED), pbFieldStr(30, who.device_type || ''),
-        pbFieldStr(31, 'HONOR'), pbFieldStr(32, who.device_type || ''),
-        pbFieldStr(34, 'HONOR'));
+        pbFieldSint(1, 1), pbFieldSint(2, 2), pbFieldStr(3, '8662'),
+        pbFieldStr(4, who.device_id || ''), pbFieldStr(5, nonceToken),
+        pbFieldStr(6, '!noperm!'),
+        pbFieldSint(7, -888888), pbFieldSint(8, -888888), pbFieldSint(9, 3), pbFieldSint(10, -888888),
+        pbFieldStr(11, '!notset!'), pbFieldStr(12, 'Asia/Shanghai,8'), pbFieldStr(13, 'zh_CN'), pbFieldSint(14, 4),
+        pbFieldFloat(16, 0), pbFieldFloat(17, 0), pbFieldFloat(18, 0),
+        pbFieldFloat(19, 0), pbFieldFloat(20, 0), pbFieldFloat(21, 0),
+        pbFieldStr(22, who.os_version || ''), pbFieldSint(23, 41), pbFieldSint(24, 36),
+        pbFieldSint(25, V5_PROCESS_STARTED), pbFieldSint(26, V5_PROCESS_STARTED),
+        pbFieldSint(27, V5_PROCESS_STARTED), pbFieldSint(28, nowMs()),
+        pbFieldSint(29, -1), pbFieldStr(30, type), pbFieldStr(31, brand), pbFieldStr(32, type), pbFieldStr(33, type),
+        pbFieldStr(34, brand), pbFieldStr(35, brand), pbFieldStr(36, brand), pbFieldSint(38, 31));
     const env = protoBytes(
-        pbFieldStr(6, 'v04.10.03.04-bugfix'), pbFieldStr(8, who.channel || ''),
-        pbFieldBytes(12, deviceInfo), pbFieldStr(14, version));
-    const nested = protoBytes(pbFieldSint(1, 1), pbFieldSint(2, 1),
-        pbFieldSint(3, 1), pbFieldSint(5, 1));
-    const messageRand = (rnd() * 4294967296.0) >>> 0;
+        pbFieldSint(1, envLaunch), pbFieldSint(2, 247235599), pbFieldSint(3, 247235596),
+        pbFieldSint(5, 7), pbFieldStr(6, 'v04.10.03.04-bugfix'), pbFieldSint(7, envPid),
+        pbFieldStr(8, who.channel || ''),
+        pbFieldBytes(12, deviceInfo),
+        pbFieldBytes(13, protoBytes(pbFieldSint(1, ts), pbFieldSint(2, -2), pbFieldSint(4, 200))),
+        pbFieldStr(14, version));
+    const nested = protoBytes(pbFieldSint(1, 305), pbFieldSint(2, 4),
+        pbFieldSint(3, 694367), pbFieldSint(5, 1621072674));
+    const messageRand = Math.trunc(rnd() * 4294967296.0) >>> 0;
     const message = protoBytes(
         pbFieldBytes(1, V5_MAGIC),
         pbFieldSint(2, 5),
-        pbFieldSint(3, messageRand >>> 0),
-        pbFieldStr(4, aid),
+        pbFieldSint(3, messageRand),
+        pbFieldStr(4, '8662'),
         pbFieldStr(5, who.device_id || ''),
         pbFieldStr(6, V5_LICENSE),
         pbFieldStr(7, version),
         pbFieldStr(8, 'v04.10.03-ml-android'),
         pbFieldSint(9, 0x040a0300),
         pbFieldBytes(10, flags),
-        pbFieldSint(12, ts | 0),
+        pbFieldSint(12, ts),
         pbFieldBytes(13, f13),
         pbFieldBytes(14, querySm3.slice(0, 6)),
         pbFieldBytes(15, nested),
-        pbFieldSint(17, ts | 0),
+        pbFieldStr(16, nonceToken),
+        pbFieldSint(17, ts),
         pbFieldStr(20, 'none'),
         pbFieldSint(21, V5_FIELD21),
         pbFieldBytes(23, env),

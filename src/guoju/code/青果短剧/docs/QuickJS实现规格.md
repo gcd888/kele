@@ -204,3 +204,28 @@ V5_PROCESS_STARTED = 启动毫秒                       （进程内固定）
    一次重注册 + ~1.5s，可接受（取流总耗时 ~3s）。
 5. **h5Album scanBalanced 对部分剧报 unbalanced**（非主路，book_info 已提供元数据；待查 H5 页
    内嵌 JSON 是否有嵌套引号转义差异）。
+
+
+---
+
+## 附：2026-12-29 取流接口源修复记录（对齐蓝图 hongguoTV-tsukiyo）
+
+**现象**：首页/搜索/详情正常，`play` 取流各 v5/v1 形态均返回 HTTP 200 空体（约 100ms 极速返回，网关拒签特征）。
+
+**根因与修复**（对照蓝图 `kotlin-tv` `Signer.kt` / `MobilePlayback.kt` 2026-12-24 更新及金标 `signing-v5-*`）：
+
+1. **v5 Medusa 信封过期**：`field21` 312→369；计数块 `1/1/1/1`→`305/4/694367/1621072674`；新增设备令牌
+   `deviceToken = 'A' + processNonce.take(24)`（写 `deviceInfo.f5` 与 `message.f16`）；`deviceInfo` 补齐至 f38
+   （36 个字段，含 6 个 float 字段与进程启动时间字段）；`env` 补齐 `envLaunch/envPid` 及 f13 子结构
+   `(1=ts, 2=-2, 4=200)`。`medusaV5` 与 `heliosV5` 内 `aid` 固定 `8662`（与请求 query 解耦，同蓝图 `signPlayback`）。
+2. **抖动约束纠正**：本节第 11 节旧经验「v5 抖动必须同秒约束」已过时。蓝图 `signPlayback` 在 `ts = now/1000`
+   **固定不变**的前提下做 `offset in 0..1023` 循环（`ticket = now + offset` 仅改 `_rticket`）。旧版限制
+   `maxOffset = (ts+1)*1000-now-1` 在秒末只剩极少偏移，极易抖动失败。改回 `0..1023` + 固定 `ts` 后金标与 live 全通过。
+3. **`current-v5` 形态对齐 `MobilePlayback.videoModelCurrent`**：query 使用 `version_code=74732` /
+   `version_name=7.4.7.32`（`update_version_code`/`manifest_version_code` 同步）；body 改为扁平结构
+   `{"video_id":...,"video_id_type":0,"device_level":4,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"video_platform":1024,"source":4,"from_video_id":""}`；
+   UA `okhttp/4.12.0`；兼容解析 `data.video_model` 与 `data.video_model_data[vid].video_model`。第 11 节
+   「current-v5/preload-v5 恒软拒、get-v5 唯一放行」结论作废（系旧信封被拒误判）。`preload-v5` 保留多码率阶梯作为次选。
+4. **回归锚点**：`test/v5_golden.json` 内置蓝图 carrier 4 条、f13 32 条、playback envelope 金标；`test/smoke.mjs`
+   静态段即跑字节级金标比对，`live` 模式跑全链路（proxy 首窗 206 解密 `ftyp`）。注意金标测试后必须恢复
+   `setClock(Date.now)`、`setRandSource(Math.random)`、`setV5ProcessIdentity(null, 0)`，避免测试 nonce 污染真实请求。
