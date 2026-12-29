@@ -204,3 +204,17 @@ V5_PROCESS_NONCE=b64url(randomBytes(18)) 去'='  V5_PROCESS_STARTED=进程启动
    两者统一解析出 `model` 后包装为 `JSON.stringify({ code: 0, data: { video_model: model } })` 供 `pickStream`
    消费（原 `preloadModelV5` 直接返回原始串会因 `pickStream` 找不到 `data.video_model` 而判失败）。UA `okhttp/4.12.0`。
 4. **验证**：蓝图金标全过，`test/smoke.mjs`（金标 + home/search/detail/play/proxy 双窗 206 解密/弹幕）全通过。
+
+
+## 2026-12-30 CENC 首窗超时根因与纯二进制桥修复记录（西红柿短剧）
+
+- 真机模拟器实测现象：短剧源切到「西红柿短剧」点播，首窗 1MB 在旧链路耗时 33.3s（`streamFull w@0 cost=33284ms`），远超 ExoPlayer HTTP 读超时（8s）与详情页内嵌预览超时（约 12~13s），播放器触发多次超时重连、报 `Source error`，详情页自动切源到海马剧场（用户观感为西红柿播不了/串台）。
+- 分项计时实测拆解（西红柿实测 4430 样本、单窗 961 样本）：
+  1. JS 逐样本 `new Uint8Array(skip+len)` + `bytesToB64` 组包约 5353ms；
+  2. `_cencDecrypt`（base64+JSON 1.5MB 过桥 → `Isolate.run` 内 `jsonDecode` + 2534 次 base64Decode + AES + base64Encode → 回传后 JS `b64ToBytes`）往返合计 17930ms；
+  3. 窗口响应回传与并发重连重复计算叠加约 10s。
+- 重连踩踏放大：ExoPlayer 8s 读超时后重连（8s/9s/11s 连发多路 `proxy do=play`），旧实现 `winCacheTake` 取出即删、解密结果零缓存、无在途合并，4 路 `_streamFullPlay` 并发循环对同窗口各跑各的 23s 解密，把同一个 QuickJS worker isolate 持续塞满。
+- 修复（App ≥ 1.0.102 / 1.0.103 + 远端本模块）：
+  1. 宿主新增 `_cencDecryptBin(key, counters, meta, buf)` 纯二进制桥：利用 `flutter_qjs_next` 原生 `TypedData` 互转（`Uint8List`↔`Uint8Array` 单次 `memcpy`），`counters` 为 `16B×n` 初始计数器（JS 侧直接字节进位加法写入子视图），`meta` 为 `Uint32Array(3×n)` 的 `[窗口内偏移, skip, 段长]`，`buf` 为已拼 header 的整窗缓冲；宿主在后台 isolate 逐段按 `skip` 相位做 AES-CTR 密钥流 XOR 原位写入并返回整窗 `Uint8List` → JS 直接拿到 `Uint8Array` 返回，**零 base64、零 JSON、零逐样本填充拷贝**。实测 `pack≈1~5ms`，桥调用毫秒级，与旧 `_cencDecrypt` 路径逐字节对拍一致（保留旧桥与纯 JS 兜底分支）。
+  2. `proxyPlay` 增加窗口响应 LRU 缓存（6 窗，含已编码 base64 响应数组）与 `winRespInflight` 在途 Promise 合并：并发重连同 `(vid, start)` 共享一次拉流+解密+编码，实测 5 路并发冷请求只触发 1 次解密且响应完全一致。
+  3. App `_streamFullPlay` 总窗口预算由 110s 收紧到 45s，避免死连接长时间占用代理循环。

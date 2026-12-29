@@ -1253,6 +1253,59 @@ async function decryptBytes(data, start, key, prepared) {
         if (prepared.samples[mid].end <= start) low = mid + 1;
         else high = mid;
     }
+    // 先纯算术统计重叠样本数，一次性分配定长 TypedArray（免逐样本 new/concat/base64）
+    let nJobs = 0;
+    for (let i = low; i < prepared.samples.length; i++) {
+        const s = prepared.samples[i];
+        if (s.start >= end) break;
+        if (Math.min(end, s.end) > Math.max(start, s.start)) nJobs++;
+    }
+    if (nJobs === 0) return result;
+    if (typeof _cencDecryptBin === 'function') {
+        // 宿主纯二进制整窗桥：counters(16B×n) + meta([窗口内偏移, skip, 段长]×n) + 窗口缓冲
+        // 均以 TypedArray 单次 memcpy 直传；宿主在后台 isolate 跑 AES-CTR 并返回整窗 Uint8Array。
+        const t0 = nowMs();
+        try {
+            const counters = new Uint8Array(nJobs * 16);
+            const meta = new Uint32Array(nJobs * 3);
+            let j = 0;
+            for (let i = low; i < prepared.samples.length && j < nJobs; i++) {
+                const s = prepared.samples[i];
+                if (s.start >= end) break;
+                const begin = Math.max(start, s.start);
+                const stop = Math.min(end, s.end);
+                if (begin >= stop) continue;
+                const relative = begin - s.start + s.encryptedOffset;
+                const skip = relative % 16;
+                const cView = counters.subarray(j * 16, j * 16 + 16);
+                cView.set(s.iv);
+                // counter = BE(iv) + floor(relative/16)（纯字节进位，与旧 cb 逐字节一致）
+                let add = Math.floor(relative / 16);
+                for (let k = 15; k >= 0 && add > 0; k--) {
+                    const sum = cView[k] + (add & 0xff);
+                    cView[k] = sum & 0xff;
+                    add = Math.floor(add / 256) + (sum >>> 8);
+                }
+                meta[j * 3] = begin - start;
+                meta[j * 3 + 1] = skip;
+                meta[j * 3 + 2] = stop - begin;
+                j++;
+            }
+            const tPack = nowMs() - t0;
+            const outBin = await _cencDecryptBin(
+                key instanceof Uint8Array ? key : new Uint8Array(key), counters, meta, result);
+            const outArr = outBin instanceof Uint8Array
+                ? outBin
+                : new Uint8Array(outBin && outBin.buffer ? outBin.buffer : outBin);
+            if (outArr.length === result.length && outArr.length > 0) {
+                log('cenc bin ok jobs=' + nJobs + ' pack=' + tPack + 'ms totalCost=' + (nowMs() - t0) + 'ms');
+                return outArr;
+            }
+            log('cenc bin LEN MISMATCH got=' + (outArr && outArr.length) + ' expect=' + result.length + ' → 回退旧桥');
+        } catch (e) {
+            log('cenc bin FAIL ' + (e && e.message || e) + ' → 回退旧桥');
+        }
+    }
     const jobs = [];
     const layout = [];
     for (let i = low; i < prepared.samples.length; i++) {
@@ -2014,6 +2067,9 @@ async function dmFetchXml(vid, bookId) {
 
 // ============================ 代理（play 窗口服务 / danmu） ============================
 
+const winRespCache = new Map();     // 'vid:start' → 206 响应数组（LRU 最多 6 窗，含已编码 base64）
+const winRespInflight = new Map();  // 'vid:start' → Promise<响应数组>（并发重连请求合并）
+
 async function proxyPlay(params) {
     let vid = params.vid;
     if (!vid || !/^\d+$/.test(String(vid))) {
@@ -2023,28 +2079,51 @@ async function proxyPlay(params) {
     let rangeHeader = params['__range'];
     if (!rangeHeader) rangeHeader = params['range'];
     const m = rangeHeader ? /bytes=(\d+)-/.exec(String(rangeHeader)) : null;
-
-    const si = await stream(String(vid));
-
     const start = m ? parseInt(m[1], 10) : 0;
-    const t0 = nowMs();
-    log('proxyWin enter vid=' + vid + ' start=' + start);
-    // 预取缓存优先（stream 预热窗 0 / 上一窗服务时预取本窗）；未命中现取并预取下一窗
-    const pending = winCacheTake(vid, start);
-    const r = pending ? await pending : await range(si.url, start, start + SEG_SIZE - 1);
-    let total = r.total;
-    if (total <= 0) total = start + r.bytes.length;
-    log('proxyWin fetch got=' + r.bytes.length + ' total=' + total + ' cost=' + (nowMs() - t0) + 'ms');
-    const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
-        : { header: new Uint8Array(0), samples: [] };
-    log('proxyWin prepared cost=' + (nowMs() - t0) + 'ms');
-    const decrypted = await decryptBytes(r.bytes, start, si.key, prepared);
-    log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (nowMs() - t0) + 'ms');
-    try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) { /* ignore */ }
-    if (!decrypted.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
-    const realEnd = start + decrypted.length - 1;
-    return [206, 'video/mp4', bytesToB64(decrypted),
-        { 'Content-Range': 'bytes ' + start + '-' + realEnd + '/' + total, 'Accept-Ranges': 'bytes' }, 1];
+    const cacheKey = String(vid) + ':' + start;
+
+    const cached = winRespCache.get(cacheKey);
+    if (cached) {
+        winRespCache.delete(cacheKey);
+        winRespCache.set(cacheKey, cached);
+        log('proxyWin respCacheHit vid=' + vid + ' start=' + start);
+        return cached;
+    }
+    const inflight = winRespInflight.get(cacheKey);
+    if (inflight) {
+        log('proxyWin inflightJoin vid=' + vid + ' start=' + start);
+        return await inflight;
+    }
+    const task = (async function () {
+        const si = await stream(String(vid));
+        const t0 = nowMs();
+        log('proxyWin enter vid=' + vid + ' start=' + start);
+        // 预取缓存优先（stream 预热窗 0 / 上一窗服务时预取本窗）；未命中现取并预取下一窗
+        const pending = winCacheTake(vid, start);
+        const r = pending ? await pending : await range(si.url, start, start + SEG_SIZE - 1);
+        let total = r.total;
+        if (total <= 0) total = start + r.bytes.length;
+        log('proxyWin fetch got=' + r.bytes.length + ' total=' + total + ' cost=' + (nowMs() - t0) + 'ms');
+        const prepared = si.key ? await prepareFor(vid, si, total, start === 0 ? r.bytes : null)
+            : { header: new Uint8Array(0), samples: [] };
+        log('proxyWin prepared cost=' + (nowMs() - t0) + 'ms');
+        const decrypted = await decryptBytes(r.bytes, start, si.key, prepared);
+        log('proxyWin decrypted len=' + decrypted.length + ' cost=' + (nowMs() - t0) + 'ms');
+        try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) { /* ignore */ }
+        if (!decrypted.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
+        const realEnd = start + decrypted.length - 1;
+        const resp = [206, 'video/mp4', bytesToB64(decrypted),
+            { 'Content-Range': 'bytes ' + start + '-' + realEnd + '/' + total, 'Accept-Ranges': 'bytes' }, 1];
+        winRespCache.set(cacheKey, resp);
+        while (winRespCache.size > 6) winRespCache.delete(winRespCache.keys().next().value);
+        return resp;
+    })();
+    winRespInflight.set(cacheKey, task);
+    try {
+        return await task;
+    } finally {
+        winRespInflight.delete(cacheKey);
+    }
 }
 
 async function proxyDanmu(params) {
