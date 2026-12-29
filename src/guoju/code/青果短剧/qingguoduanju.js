@@ -1215,13 +1215,15 @@ async function decryptBytes(data, start, key, prepared) {
         if (begin >= stop) continue;
         const relative = begin - s.start + s.encryptedOffset;
         const skip = relative % 16;
-        // counter = BE(iv) + floor(relative/16)，128 位回绕
-        let counter = 0n;
-        for (let j = 0; j < 16; j++) counter = (counter << 8n) | BigInt(s.iv[j]);
-        counter = (counter + BigInt(Math.floor(relative / 16))) & ((1n << 128n) - 1n);
+        // counter = BE(iv) + floor(relative/16)，128 位回绕（纯字节进位加法，避免 QuickJS 每样本 BigInt 开销）
         const cb = new Uint8Array(16);
-        let c = counter;
-        for (let j = 15; j >= 0; j--) { cb[j] = Number(c & 0xffn); c >>= 8n; }
+        cb.set(s.iv);
+        let add = Math.floor(relative / 16);
+        for (let j = 15; j >= 0 && add > 0; j--) {
+            const sum = cb[j] + (add & 0xff);
+            cb[j] = sum & 0xff;
+            add = Math.floor(add / 256) + (sum >>> 8);
+        }
         const seg = data.subarray(begin - start, stop - start);
         const input = new Uint8Array(skip + seg.length);
         input.set(seg, skip);

@@ -44,36 +44,48 @@ const B64I = (() => {
 })();
 
 export function bytesToB64(b) {
-    let s = '';
-    for (let i = 0; i < b.length; i += 3) {
+    // QuickJS 无 V8 ConsString 优化：对长字符串反复 += 是 O(n²) 全串拷贝（1MB 编码实测十几秒），
+    // 分块（每块 1024 个 4 字符短串，块内先 join）后外层一次 join，退化为 O(n) 原生内存拷贝。
+    const len = b.length;
+    if (len === 0) return '';
+    const blocks = [];
+    let chunk = [];
+    for (let i = 0; i < len; i += 3) {
         const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
-        s += B64T[(n >> 18) & 63] + B64T[(n >> 12) & 63];
-        s += i + 1 < b.length ? B64T[(n >> 6) & 63] : '=';
-        s += i + 2 < b.length ? B64T[n & 63] : '=';
+        chunk.push(B64T[(n >> 18) & 63] + B64T[(n >> 12) & 63]
+            + (i + 1 < len ? B64T[(n >> 6) & 63] : '=')
+            + (i + 2 < len ? B64T[n & 63] : '='));
+        if (chunk.length === 1024) { blocks.push(chunk.join('')); chunk = []; }
     }
-    return s;
+    if (chunk.length) blocks.push(chunk.join(''));
+    return blocks.length === 1 ? blocks[0] : blocks.join('');
 }
 
 /** b64 解码（URL-safe 兼容；带/不带 padding 均按剥离后余数处理——青果实测教训）。 */
 export function b64ToBytes(s) {
-    s = String(s).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');
-    const rem = s.length % 4;
-    const fullEnd = s.length - rem;
-    const out = [];
-    for (let i = 0; i < fullEnd; i += 4) {
-        const n = (B64I[s.charCodeAt(i)] << 18) | (B64I[s.charCodeAt(i + 1)] << 12)
-            | (B64I[s.charCodeAt(i + 2)] << 6) | B64I[s.charCodeAt(i + 3)];
-        out.push((n >> 16) & 255, (n >> 8) & 255, n & 255);
+    // 预分配 Uint8Array 流式解码（替代 100 万次 push 普通数组再拷贝，QuickJS 下提速两个数量级）：
+    // 忽略 '=' 与所有非字母表字符（含空白），URL-safe -/_ 视同 +/；位流累加天然等价于按 4 字符组/余 2/余 3 切分。
+    s = String(s);
+    const len = s.length;
+    const out = new Uint8Array(Math.floor(len * 3 / 4) + 3);
+    let o = 0, acc = 0, bits = 0;
+    for (let i = 0; i < len; i++) {
+        const c = s.charCodeAt(i);
+        let v;
+        if (c >= 65 && c <= 90) v = c - 65;
+        else if (c >= 97 && c <= 122) v = c - 71;
+        else if (c >= 48 && c <= 57) v = c + 4;
+        else if (c === 43 || c === 45) v = 62;
+        else if (c === 47 || c === 95) v = 63;
+        else continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (acc >> bits) & 255;
+        }
     }
-    if (rem === 2) {
-        const n = (B64I[s.charCodeAt(fullEnd)] << 18) | (B64I[s.charCodeAt(fullEnd + 1)] << 12);
-        out.push((n >> 16) & 255);
-    } else if (rem === 3) {
-        const n = (B64I[s.charCodeAt(fullEnd)] << 18) | (B64I[s.charCodeAt(fullEnd + 1)] << 12)
-            | (B64I[s.charCodeAt(fullEnd + 2)] << 6);
-        out.push((n >> 16) & 255, (n >> 8) & 255);
-    }
-    return new Uint8Array(out);
+    return o === out.length ? out : out.subarray(0, o);
 }
 
 export function utf8ToBytes(s) {
