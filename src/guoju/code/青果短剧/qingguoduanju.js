@@ -917,10 +917,11 @@ async function stream(vid) {
                 const tw = nowMs();
                 winPrefetch(vid, si, 0);
                 const w0 = await (winCacheTake(vid, 0) || range(si.url, 0, SEG_SIZE - 1));
+                const tFetch = nowMs() - tw;
                 await prepareFor(vid, si, 0, w0.bytes);
                 if (!winCache[vid]) winCache[vid] = {};
                 winCache[vid][0] = Promise.resolve(w0);
-                log('stream warmup prepared cost=' + (nowMs() - tw) + 'ms');
+                log('stream warmup prepared cost=' + (nowMs() - tw) + 'ms fetch=' + tFetch + 'ms bytes=' + w0.bytes.length);
             }
         } catch (e) {
             log('stream warmup FAIL ' + (e && e.message || e));
@@ -1040,7 +1041,9 @@ async function prepareFor(vid, si, total, firstBody) {
         const r = await range(si.url, 0, Math.max(HEADER_HINT, total) - 1);
         headerBody = r.bytes;
     }
+    const tp0 = nowMs();
     const p = prepare(headerBody, si.key);
+    log('prepare stat input=' + headerBody.length + ' samples=' + p.samples.length + ' cost=' + (nowMs() - tp0) + 'ms');
     preparedCache[vid] = p;
     preparedOrder.push(vid);
     while (preparedOrder.length > 8) {
