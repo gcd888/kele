@@ -25,6 +25,73 @@ const {
     dmGorgonSeed, dmGorgon, dmLadon, dmArgus,
 } = S;
 
+// javascript-obfuscator:disable
+// 免混淆热路径字节工具：obf 的 CFF/stringArray/numbersToExpressions 在 QuickJS（无 JIT）
+// 下使百万字节循环慢 40~60 倍（实测混淆版 b64ToBytes 1MB 耗时 17.8s、bytesToB64 ~9s），
+// 此处纯字节/base64 保持原生循环直译；业务与签名函数仍在下方正常混淆。
+const LOCAL_B64_TABLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const LOCAL_B64_REV = (function () {
+    const rev = new Int16Array(256);
+    for (let i = 0; i < 256; i++) rev[i] = -1;
+    for (let i = 0; i < 64; i++) rev[LOCAL_B64_TABLE.charCodeAt(i)] = i;
+    rev[61] = -2;
+    return rev;
+})();
+
+function localB64ToBytes(str) {
+    const s = String(str).replace(/[\t\n\f\r ]/g, '');
+    const n = s.length;
+    if (n < 2) return new Uint8Array(0);
+    let outLen = (n >> 2) * 3;
+    if (s.charCodeAt(n - 1) === 61) outLen--;
+    if (s.charCodeAt(n - 2) === 61) outLen--;
+    const out = new Uint8Array(outLen > 0 ? outLen : 0);
+    const rev = LOCAL_B64_REV;
+    let o = 0;
+    for (let i = 0; i + 3 < n; i += 4) {
+        const a = rev[s.charCodeAt(i)] & 63;
+        const b = rev[s.charCodeAt(i + 1)] & 63;
+        const c = rev[s.charCodeAt(i + 2)];
+        const d = rev[s.charCodeAt(i + 3)];
+        out[o++] = ((a << 2) | (b >> 4)) & 255;
+        if (c >= 0) {
+            const cv = c & 63;
+            out[o++] = ((b << 4) | (cv >> 2)) & 255;
+            if (d >= 0) out[o++] = ((cv << 6) | (d & 63)) & 255;
+        }
+    }
+    return out.length === o ? out : out.subarray(0, o);
+}
+
+function localBytesToB64(bytes) {
+    const len = bytes.length;
+    if (len === 0) return '';
+    const table = LOCAL_B64_TABLE;
+    const chunks = [];
+    let part = '';
+    let k = 0;
+    for (let i = 0; i + 2 < len; i += 3) {
+        const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+        part += table.charAt((v >>> 18) & 63) + table.charAt((v >>> 12) & 63)
+            + table.charAt((v >>> 6) & 63) + table.charAt(v & 63);
+        if (++k === 2048) { chunks.push(part); part = ''; k = 0; }
+    }
+    const rem = len - (len % 3);
+    if (rem < len) {
+        if (len - rem === 2) {
+            const v = (bytes[rem] << 16) | (bytes[rem + 1] << 8);
+            part += table.charAt((v >>> 18) & 63) + table.charAt((v >>> 12) & 63)
+                + table.charAt((v >>> 6) & 63) + '=';
+        } else {
+            const v = bytes[rem] << 16;
+            part += table.charAt((v >>> 18) & 63) + table.charAt((v >>> 12) & 63) + '==';
+        }
+    }
+    if (part.length > 0) chunks.push(part);
+    return chunks.join('');
+}
+// javascript-obfuscator:enable
+
 // ============================ 常量（Java 蓝图 1:1） ============================
 
 const SITE = 'https://hongguoduanju.com';
@@ -123,7 +190,7 @@ async function text(url, method, body, headers, timeout) {
     if (!opts.headers['User-Agent']) opts.headers['User-Agent'] = VIDEO_UA;
     if (!opts.headers['Accept-Language']) opts.headers['Accept-Language'] = 'zh-CN,zh;q=0.9';
     if (body && body.length) {
-        opts.bodyB64 = bytesToB64(body);
+        opts.bodyB64 = localBytesToB64(body);
         if (!opts.headers['Content-Type']) opts.headers['Content-Type'] = 'application/json; charset=utf-8';
     }
     const res = await req(url, opts);
@@ -259,7 +326,7 @@ async function registerDeviceFull() {
         'x-ss-stub': md5HexUpper(body),
         'Accept-Encoding': 'identity',
     };
-    const res = await req(REG_URL, { method: 'post', headers: headers, bodyB64: bytesToB64(body), timeout: 20000 });
+    const res = await req(REG_URL, { method: 'post', headers: headers, bodyB64: localBytesToB64(body), timeout: 20000 });
     const resp = res && res.content ? String(res.content) : '';
     log('device_register len=' + resp.length);
     const json = safeParse(resp);
@@ -826,7 +893,7 @@ async function pickStream(entry) {
     const seed = String(info.key_seed == null ? '' : info.key_seed);
     let url;
     if (seed) {
-        url = decryptUrl(encUrl, b64ToBytes(seed));
+        url = decryptUrl(encUrl, localB64ToBytes(seed));
     } else {
         url = encUrl;
     }
@@ -956,7 +1023,7 @@ async function range(url, start, end) {
     });
     const content = res && res.content;
     if (!content || !content.length) throw new Error('range empty');
-    const bytes = b64ToBytes(String(content));
+    const bytes = localB64ToBytes(String(content));
     const lc = {};
     if (res && res.headers) { for (const k in res.headers) lc[String(k).toLowerCase()] = res.headers[k]; }
     const cr = lc['content-range'];
@@ -973,6 +1040,8 @@ async function range(url, start, end) {
 
 // ============================ MP4/CENC（Java prepare/decrypt 同构） ============================
 
+// javascript-obfuscator:disable
+// MP4 box/样本索引纯字节解析段免混淆：boxFind 百万字节扫描 + 万级样本循环在混淆 CFF 下实测 3.3s+
 function ascii4(d, at) {
     return String.fromCharCode(d[at], d[at + 1], d[at + 2], d[at + 3]);
 }
@@ -1221,13 +1290,14 @@ function prepare(data, key) {
     // 头部截到 moov 结束：mdat 区间的密文字节绝不能进 header（否则 decrypt 会覆盖已解密数据）
     return { header: header.slice(0, moovEnd), samples: samples };
 }
+// javascript-obfuscator:enable
 
 /** 纯 JS 逐作业 AES-CTR 降级（aesCtrDecrypt skip 恒传 0：input 已带 skip 填充）。 */
 function decryptJobsPureJS(key, jobs, layout, result) {
     for (let i = 0; i < jobs.length; i++) {
         const ly = layout[i];
-        const input = b64ToBytes(jobs[i].d);
-        const counter = b64ToBytes(jobs[i].c);
+        const input = localB64ToBytes(jobs[i].d);
+        const counter = localB64ToBytes(jobs[i].c);
         let c = 0n;
         for (let j = 0; j < 16; j++) c = (c << 8n) | BigInt(counter[j]);
         const decrypted = aesCtrDecrypt(key, c, 0, input);
@@ -1291,12 +1361,28 @@ async function decryptBytes(data, start, key, prepared) {
                 meta[j * 3 + 2] = stop - begin;
                 j++;
             }
+            // meta 写小端 uint32 字节流，与宿主 ByteData 小端读取严格对齐
+            const metaBytes = new Uint8Array(nJobs * 12);
+            for (let m = 0; m < j; m++) {
+                const o = m * 12;
+                const pos = meta[m * 3] >>> 0, sk = meta[m * 3 + 1] >>> 0, ln = meta[m * 3 + 2] >>> 0;
+                metaBytes[o] = pos & 255; metaBytes[o + 1] = (pos >>> 8) & 255;
+                metaBytes[o + 2] = (pos >>> 16) & 255; metaBytes[o + 3] = (pos >>> 24) & 255;
+                metaBytes[o + 4] = sk & 255; metaBytes[o + 5] = (sk >>> 8) & 255;
+                metaBytes[o + 6] = (sk >>> 16) & 255; metaBytes[o + 7] = (sk >>> 24) & 255;
+                metaBytes[o + 8] = ln & 255; metaBytes[o + 9] = (ln >>> 8) & 255;
+                metaBytes[o + 10] = (ln >>> 16) & 255; metaBytes[o + 11] = (ln >>> 24) & 255;
+            }
             const tPack = nowMs() - t0;
+            // 四参全部走 base64 String：避开 IsolateFunction._encodeData 把 Uint8List
+            // 展开成百万 List 元素（跨 isolate 百万对象序列化）导致的秒级桥接损耗
+            const keyU8 = key instanceof Uint8Array ? key : new Uint8Array(key);
             const outBin = await _cencDecryptBin(
-                key instanceof Uint8Array ? key : new Uint8Array(key), counters, meta, result);
-            const outArr = outBin instanceof Uint8Array
-                ? outBin
-                : new Uint8Array(outBin && outBin.buffer ? outBin.buffer : outBin);
+                localBytesToB64(keyU8), localBytesToB64(counters.subarray(0, j * 16)),
+                localBytesToB64(metaBytes.subarray(0, j * 12)), localBytesToB64(result));
+            const outArr = typeof outBin === 'string'
+                ? localB64ToBytes(outBin)
+                : (outBin instanceof Uint8Array ? outBin : new Uint8Array(outBin && outBin.buffer ? outBin.buffer : outBin));
             if (outArr.length === result.length && outArr.length > 0) {
                 log('cenc bin ok jobs=' + nJobs + ' pack=' + tPack + 'ms totalCost=' + (nowMs() - t0) + 'ms');
                 return outArr;
@@ -1328,7 +1414,7 @@ async function decryptBytes(data, start, key, prepared) {
         const seg = data.subarray(begin - start, stop - start);
         const input = new Uint8Array(skip + seg.length);
         input.set(seg, skip);
-        jobs.push({ d: bytesToB64(input), c: bytesToB64(cb) });
+        jobs.push({ d: localBytesToB64(input), c: localBytesToB64(cb) });
         layout.push({ at: begin - start, skip: skip, len: input.length });
     }
     if (jobs.length === 0) return result;
@@ -1337,8 +1423,8 @@ async function decryptBytes(data, start, key, prepared) {
         // 宿主按序返回各作业全量解密（skip 填充态），JS 按 layout 裁剪回写。
         const t0 = nowMs();
         const jobsJson = JSON.stringify(jobs);
-        const outB64 = await _cencDecrypt(bytesToB64(key), jobsJson);
-        const outs = b64ToBytes(String(outB64));
+        const outB64 = await _cencDecrypt(localBytesToB64(key), jobsJson);
+        const outs = localB64ToBytes(String(outB64));
         let expectLen = 0;
         for (const ly of layout) expectLen += ly.len;
         if (outs.length !== expectLen) {
@@ -1725,8 +1811,8 @@ async function appSearchRequest(values, deviceId) {
         'passport-sdk-version': '50561',
         'x-xs-from-web': '0',
         'x-khronos': String(ts),
-        'x-ladon': bytesToB64(S.be32(ts)),
-        'x-argus': bytesToB64(S.le32(ts)),
+        'x-ladon': localBytesToB64(S.be32(ts)),
+        'x-argus': localBytesToB64(S.le32(ts)),
         'x-gorgon': xGorgon(query, null, ts, random),
         'x-helios': helios(ts),
         'x-medusa': buildMedusa(url, null, ts, deviceId),
@@ -1991,7 +2077,7 @@ async function dmCommentWindow(vid, bookId, startMs, durationMs, cursor) {
     const res = await req(DM_COMMENT_HOST + '/novel/commentapi/comment/list/' + vid + '/v1/?' + encoded, {
         method: 'post',
         headers: headers,
-        bodyB64: bytesToB64(utf8ToBytes(JSON.stringify(payload))),
+        bodyB64: localBytesToB64(utf8ToBytes(JSON.stringify(payload))),
         timeout: 15000,
     });
     return safeParse((res && res.content) || '{}') || {};
@@ -2112,7 +2198,7 @@ async function proxyPlay(params) {
         try { winPrefetch(vid, si, start + SEG_SIZE); } catch (ignore) { /* ignore */ }
         if (!decrypted.length) return [404, 'text/plain', '', { 'Content-Length': '0' }];
         const realEnd = start + decrypted.length - 1;
-        const resp = [206, 'video/mp4', bytesToB64(decrypted),
+        const resp = [206, 'video/mp4', localBytesToB64(decrypted),
             { 'Content-Range': 'bytes ' + start + '-' + realEnd + '/' + total, 'Accept-Ranges': 'bytes' }, 1];
         winRespCache.set(cacheKey, resp);
         while (winRespCache.size > 6) winRespCache.delete(winRespCache.keys().next().value);

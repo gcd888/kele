@@ -243,3 +243,22 @@ V5_PROCESS_STARTED = 启动毫秒                       （进程内固定）
   1. 宿主新增 `_cencDecryptBin(key, counters, meta, buf)` 纯二进制桥：利用 `flutter_qjs_next` 原生 `TypedData` 互转（`Uint8List`↔`Uint8Array` 单次 `memcpy`），`counters` 为 `16B×n` 初始计数器（JS 侧直接字节进位加法写入子视图），`meta` 为 `Uint32Array(3×n)` 的 `[窗口内偏移, skip, 段长]`，`buf` 为已拼 header 的整窗缓冲；宿主在后台 isolate 逐段按 `skip` 相位做 AES-CTR 密钥流 XOR 原位写入并返回整窗 `Uint8List` → JS 直接拿到 `Uint8Array` 返回，**零 base64、零 JSON、零逐样本填充拷贝**。实测 `pack≈1~5ms`，桥调用毫秒级，与旧 `_cencDecrypt` 路径逐字节对拍一致（保留旧桥与纯 JS 兜底分支）。
   2. `proxyPlay` 增加窗口响应 LRU 缓存（6 窗，含已编码 base64 响应数组）与 `winRespInflight` 在途 Promise 合并：并发重连同 `(vid, start)` 共享一次拉流+解密+编码，实测 5 路并发冷请求只触发 1 次解密且响应完全一致。
   3. App `_streamFullPlay` 总窗口预算由 110s 收紧到 45s，避免死连接长时间占用代理循环。
+
+
+## 2026-12-30（二轮）QuickJS 混淆热循环放大与二进制桥 _encodeData 展开根因及收口
+
+- 一轮二进制桥上线后（App 1.0.101/1.0.103）模拟器 EXO 实测仍失败自动跳海马。毫秒级 logcat 时间线 + 源码 + 真 QuickJS（quickjs-emscripten WASM）基准闭环还原出三层叠加根因：
+  1. **重度混淆打残百万字节热循环**：`code/_obf/vendor/obf.mjs` 开启 `controlFlowFlattening(0.5)` + `stringArray(1.0, base64)` + `numbersToExpressions`。`S.b64ToBytes` / `S.bytesToB64` 循环内每次算术与下标变成 CFF 字典闭包调用 + 字符串数组 base64 解码。QuickJS 无 JIT，无法像 V8 那样内联消除：
+     - 真 QuickJS（WASM release）实测 1MB：`S.b64ToBytes` 解码 **17.8s（西红柿 16.5s）**、`S.bytesToB64` 编码 **7.5s（西红柿 6.8s）**；logcat 中青果 `prepare stat` 前纯 `b64ToBytes` 阻塞达 **17.7s**（Dart HTTP 在 2.2s 已下完 1MB），`proxy decrypted` 后到 `streamFull w@0` 之间纯 `bytesToB64` 阻塞 **9.2s**。
+     - 免混淆 `prepare`/`boxFind` 前旧版受 CFF 拖累，`prepare stat cost=3310ms`。
+  2. **`_cencDecryptBin` 传 `Uint8List` 触发跨 isolate 百万 List 展开**：`flutter_qjs_next` 的 `IsolateFunction` 在跨 isolate 前的 `_encodeData` 中执行 `if (data is List) ...` 循环展开（`Uint8List` 也是 `List`），1MB `Uint8List` 被拆成 **1,048,576 个 `int` 的 `List`** 跨 Port 序列化，对端重建百万 `List` 再转百万属性 JS 数组。实测 1MB 窗口 `cenc bin ok totalCost=4183ms`（其中 AES pack 仅 40~91ms），同时卡死主 isolate（9979 代理与 UI 所在 isolate）与 worker isolate。
+  3. **代理 `_streamFullBusy` 对重连回 HTTP 500 直接打死播放器**：首窗超 8s → ExoPlayer 8s 读超时重连 → 代理因忙标记回 `500 stream busy` → ExoPlayer 报 `Response code: 500` → `Playback error ... Source error` → `PlayFailMemo.markFailed` 自动切到海马（非加密普通 mp4 直接播出），表现为「青果/西红柿播不了、串台成海马」。
+- 修复（全部在自有代码内，不改 `obf.mjs` 全局配置、不动 `qg_sign.js`/`xhs_sign.js`）：
+  1. **热路径局部免混淆**：源码在 `localB64ToBytes`/`localBytesToB64` 与 MP4 解析段（`ascii4`/`u32read`/`be64read`/`boxOf`/`boxFind`/`boxChildFind`/`boxStblChild`/`countOf`/`preparedCache`/`prepareFor`/`prepare`）外包 `// javascript-obfuscator:disable` ... `// javascript-obfuscator:enable`。实测该指令完整保留块内函数与常量名及原生算术循环，块外引用按原名调用（`renameGlobals:false` 下顶层函数/import 绑定名不变，块内引用 `utf8ToBytes`/`nowMs`/`range`/`log`/`HEADER_HINT` 安全）。所有 `b64ToBytes(`/`bytesToB64(` 调用点改为本地 `localB64ToBytes`/`localBytesToB64`（编码按 2048 组分段 `chunks` 收集后一次 `join`，防 QuickJS 扁平字符串 O(n²) 拷贝）。
+  2. **`_cencDecryptBin` 改走 base64 String 四参桥**：JS 侧 `localBytesToB64` 编码 `key`(16B)/`counters`/`metaBytes`（Uint8Array 按小端写 `[pos, skip, len]`）/`result`；宿主新增 `CryptoBridge.cencDecryptBinBridge` 在 `Isolate.run` 后台 isolate 内完成 base64Decode + `Uint32List` 小端组装 + AES-CTR + base64Encode 返回 String，主 isolate 只收发字符串。非 String 入参自动回退旧 TypedArray 路径；JS 校验输出长度与解码结果，异常回退 `_cencDecrypt`/纯 JS（新旧 App/JS 交错兼容）。
+  3. **代理取消同站 500 互斥 + 滑动 45s 预算**：删除 `_streamFullBusy`（同窗口下载/解密/响应已在 JS 侧按 `vid+start` 在途合并与 6 窗 LRU 复用），播放器重连不再收 500；`_streamFullPlay` 每写出一窗 `flush` 成功后续延 45s 预算（`flush` 15s 超时兜底死连接）。
+- 验证记录（QuickJS WASM release + `flutter test`）：
+  - 真 QuickJS 对混淆产物内 `local*` 基准：1MB 解码 **573ms / 661ms**（对比 `S.b64ToBytes` **19056ms / 17776ms**，快 **27~33 倍**）；1MB 编码 **937ms / 733ms**（对比 `S.bytesToB64` **7514ms / 6783ms**，快 **7~10 倍**）。TV ARM 无 JIT 真机绝对值更高但倍数关系同源。
+  - `localBytesToB64` 在 0/1/2/3/4/5/16/17/255/1024/1048576/1048579 字节尺寸上与 Node `Buffer.toString('base64')` **逐字节完全一致**，往返零误差，与 `S.b64ToBytes` 交叉解码一致。
+  - 合成 MP4（`moov` 前 4 字节偏移指针 + `stsz/stsc/stco/saiz/saio`）在混淆后模块上跑 `prepare`：正确输出样本区间与 8B IV；`detail/play/proxy/home` 导出均为 function。
+  - Dart 单测：`crypto_bridge_test.dart` 20/20 通过（含新增 `cencDecryptBinBridge` 字符串/回退/坏参用例），`js_proxy_server_test.dart` 4/4 通过。
