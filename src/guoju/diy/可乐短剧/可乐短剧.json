@@ -1,7 +1,7 @@
 {
 	"dramas": [
 		{
-			"key": "qingguoduanju",
+			"key": "qingguoduanju_qjs",
 			"name": "🍐青果短剧",
 			"type": 3,
 			"api": "./lib/qingguoduanju.js",
@@ -14,7 +14,7 @@
 			"style": "drama"
 		},
 		{
-			"key": "xihongshiduanju",
+			"key": "xihongshiduanju_qjs",
 			"name": "🍅西红柿短剧",
 			"type": 3,
 			"api": "./lib/xihongshiduanju.js",
@@ -27,7 +27,7 @@
 			"style": "drama"
 		},
 		{
-			"key": "haimajuchang",
+			"key": "haimajuchang_qjs",
 			"name": "🐴海马短剧",
 			"type": 3,
 			"api": "./lib/haimajuchang.js",
