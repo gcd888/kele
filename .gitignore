@@ -77,3 +77,7 @@ src/main/js/**/*.plain.tmp
 
 # diy 打包产物（GJZ1 加密包，按需重打不入库）
 diy_dist/
+
+# 七牛凭证（勿提交）
+qiniu.env
+src/guoju/qiniu.env
