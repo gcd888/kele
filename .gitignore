@@ -74,3 +74,6 @@ src/main/js/**/*.plain.tmp
 # 全局 node_modules/ 已忽略；此处对 guoju 专用 vendor 做白名单例外
 !src/guoju/code/_obf/vendor/node_modules/
 !src/guoju/code/_obf/vendor/node_modules/**
+
+# diy 打包产物（GJZ1 加密包，按需重打不入库）
+diy_dist/
