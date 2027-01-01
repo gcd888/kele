@@ -1,9 +1,9 @@
 {
-    "spider": "./772340665_2_1797169239845.jar;md5;886af355b675c7ee47db5336a90ad2f0",
+    "spider": "./lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
     "logo": "https://modelscope-resouces.oss-cn-zhangjiakou.aliyuncs.com/avatar%2Ff5309172-1af6-4c4f-a1c5-a4773a1cc718.gif",
     "wallpaper": "http://127.0.0.1:9978/proxy?do=wallpaper",
     "danmaku": "http://127.0.0.1:5266/danmu/webhtv?name={name}&episode={episode}",
-    "filmtvs": [
+    "sites": [
         {
             "key": "Douban",
             "name": "🌕️片单┃精选",

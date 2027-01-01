@@ -6,7 +6,7 @@
 			"name": "💓115┃4K",
 			"type": 3,
 			"api": "csp_Wex115shareGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -16,7 +16,7 @@
 			"name": "😎123┃4K",
 			"type": 3,
 			"api": "csp_PanWebShare123",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 1,
@@ -34,7 +34,7 @@
 			"name": "💓123┃4K",
 			"type": 3,
 			"api": "csp_WexWo123panGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -44,7 +44,7 @@
 			"name": "💓优熙┃4K",
 			"type": 3,
 			"api": "csp_WexWoucpanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -54,7 +54,7 @@
 			"name": "🤭傻样┃4K",
 			"type": 3,
 			"api": "csp_FishCloud",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"ext": {
 				"site": [
@@ -68,7 +68,7 @@
 			"name": "😉光鸭┃4K",
 			"type": 3,
 			"api": "csp_PanWebShareGuangYa",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 1,
@@ -85,7 +85,7 @@
 			"name": "💫八零┃4K",
 			"type": 3,
 			"api": "csp_FishCloud",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
 			"searchable": 1,
 			"ext": {
 				"site": [
@@ -100,7 +100,7 @@
 			"name": "💖剧透┃4K",
 			"type": 3,
 			"api": "csp_Star2",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
 			"searchable": 1,
 			"filterable": 0,
 			"ext": "{\"site\":[\"https://1.star2.cn\"],\"name\":\"剧透社\"}"
@@ -110,7 +110,7 @@
 			"name": "💓双星┃4K",
 			"type": 3,
 			"api": "csp_WexshuangzixingGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1
 		},
@@ -119,7 +119,7 @@
 			"name": "🍀多多┃4K",
 			"type": 3,
 			"api": "csp_FishCloud",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
 			"searchable": 1,
 			"ext": {
 				"site": [
@@ -134,7 +134,7 @@
 			"name": "💓多多┃4K",
 			"type": 3,
 			"api": "csp_WexduoduoziyuanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 120
@@ -144,7 +144,7 @@
 			"name": "💓天翼┃4K",
 			"type": 3,
 			"api": "csp_WexWo189Guard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -154,7 +154,7 @@
 			"name": "💓夸克┃4K",
 			"type": 3,
 			"api": "csp_WexWoquarkpanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -164,7 +164,7 @@
 			"name": "💓异动┃4K",
 			"type": 3,
 			"api": "csp_WexWoydpanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -174,7 +174,7 @@
 			"name": "💖快映┃4K",
 			"type": 3,
 			"api": "csp_PanCms",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
 			"searchable": 1,
 			"filterable": 1,
 			"ext": "{\"site\":[\"http://38.76.197.172:12521\"],\"name\":\"网盘CMS\"}"
@@ -184,7 +184,7 @@
 			"name": "💖木偶┃4K",
 			"type": 3,
 			"api": "csp_PanCms",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
 			"searchable": 1,
 			"filterable": 1,
 			"ext": "{\"site\":[\"https://www.muoua.top\",\"https://666.666291.xyz\",\"https://333.333291.xyz\",\"https://www.muou.asia\"],\"name\":\"网盘CMS\"}"
@@ -194,7 +194,7 @@
 			"name": "💓木偶┃4K",
 			"type": 3,
 			"api": "csp_WexmuouggGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1
 		},
@@ -203,7 +203,7 @@
 			"name": "📶移动┃4K",
 			"type": 3,
 			"api": "csp_Yidong4K",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 1,
@@ -214,7 +214,7 @@
 			"name": "💖至臻┃4K",
 			"type": 3,
 			"api": "csp_PanCms",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
 			"searchable": 1,
 			"filterable": 1,
 			"ext": "{\"site\":[\"http://118.89.172.248:22776\"],\"name\":\"网盘CMS\"}"
@@ -224,7 +224,7 @@
 			"name": "🌸花卷┃4K",
 			"type": 3,
 			"api": "csp_FishCloud",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j003_2cb26987.jar;md5;886af355b675c7ee47db5336a90ad2f0",
 			"searchable": 1,
 			"ext": {
 				"site": [
@@ -238,7 +238,7 @@
 			"name": "💖虎斑┃4K",
 			"type": 3,
 			"api": "csp_PanCms",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j015_78823c90.jar;md5;89b79da6da7a7443960eed72009d1dc9",
 			"searchable": 1,
 			"filterable": 1,
 			"ext": "{\"site\":[\"http://38.76.197.172:16969\"],\"name\":\"网盘CMS\"}"
@@ -248,7 +248,7 @@
 			"name": "🐌蜗牛┃4K",
 			"type": 3,
 			"api": "csp_WoNiu",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"changeable": 1,
 			"ext": {
@@ -260,7 +260,7 @@
 			"name": "💓迅雷┃4K",
 			"type": 3,
 			"api": "csp_WexWoXunLeiPanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -270,7 +270,7 @@
 			"name": "⚡闪电┃4K",
 			"type": 3,
 			"api": "csp_Duopan",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j029_edcd2b55.jar;md5;6a396033ae45efee57ba789f91d7123e",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j029_edcd2b55.jar;md5;6a396033ae45efee57ba789f91d7123e",
 			"filterable": 1,
 			"ext": {
 				"site_urls": [
@@ -289,7 +289,7 @@
 			"name": "🖍蜡笔┃云盘",
 			"type": 3,
 			"api": "csp_Duopan",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j008_522f5fb4.jar;md5;0c516fd492a98492c2e41b5028495d45",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j008_522f5fb4.jar;md5;0c516fd492a98492c2e41b5028495d45",
 			"filterable": 1,
 			"playerType": 2,
 			"ext": "https://duopan.fun/"
@@ -299,7 +299,7 @@
 			"name": "🎠九七┃盘搜",
 			"type": 3,
 			"api": "csp_Wex97pansoGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 0
 		},
@@ -308,7 +308,7 @@
 			"name": "💓百度┃盘搜",
 			"type": 3,
 			"api": "csp_WexWoBaiduPanGuard",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j014_703ff331.jar;md5;c3bb107baf51fc8f90daf950c539727f",
 			"searchable": 1,
 			"changeable": 1,
 			"timeout": 50
@@ -318,7 +318,7 @@
 			"name": "🍭Tiu6┃搜索",
 			"type": 3,
 			"api": "csp_Tiu6",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"filterable": 1,
 			"ext": {
@@ -332,7 +332,7 @@
 			"name": "🐌夸搜┃搜索",
 			"type": 3,
 			"api": "csp_PanSearch",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 0,
@@ -347,7 +347,7 @@
 			"name": "🏵️盘Se┃搜索",
 			"type": 3,
 			"api": "csp_PanSearch",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 0,
@@ -361,7 +361,7 @@
 			"name": "📀盘搜┃搜索",
 			"type": 3,
 			"api": "csp_PanSou",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j027_ea4b4150.jar;md5;29a9f36b2e4d386a5849aaf80d56662d",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j027_ea4b4150.jar;md5;29a9f36b2e4d386a5849aaf80d56662d",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 0,
@@ -375,7 +375,7 @@
 			"name": "🦋米盘┃搜索",
 			"type": 3,
 			"api": "csp_MIPanSo",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j021_9cd59efe.jar;md5;3d161697458ecbcd2651a749db761ba1",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 0,
@@ -389,7 +389,7 @@
 			"name": "🎬流映┃4K",
 			"type": 3,
 			"api": "csp_KanJu",
-			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集4K/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
+			"jar": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/lib/j007_454c4cee.jar;md5;d07d678a0f3b813b67826a492b297581",
 			"searchable": 1,
 			"quickSearch": 1,
 			"changeable": 1,
