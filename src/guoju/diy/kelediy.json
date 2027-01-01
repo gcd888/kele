@@ -1,17 +1,17 @@
 {
   "urls": [
     {
-      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/可乐剧集纯净.json",
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/剧集纯净.json",
       "name": "🎬可乐剧集纯净",
 	  "description":"收录网络公开的不带网盘的jar线路"
     },
 	{
-      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/可乐剧集通用.json",
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/剧集通用.json",
       "name": "🎬可乐剧集通用",
 	  "description":"收录网络公开的jar线路"
     },
 	{
-      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/可乐剧集4K.json",
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/剧集4K.json",
       "name": "🎬可乐剧集4K",
 	  "description":"收录网络公开网盘资源的jar线路"
     },
@@ -36,7 +36,7 @@
 	  "description":"基于quickJS制作的线路"
     },
 	{
-      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/TVBox.json",
+      "url": "https://gcd888.github.io/kele/src/guoju/diy/可乐剧集/影视兜底.json",
       "name": "📦TVBox兜底",
 	  "description":"基于网络收集的原版TVBOX线路，用于兜底"
     }
